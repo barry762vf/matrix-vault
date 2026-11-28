@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   FileText,
   Folder as FolderIcon,
   KeyRound,
@@ -17,6 +18,8 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
+  Upload,
+  Usb,
   Users,
   Wifi,
   X,
@@ -69,6 +72,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
   const [peerCode, setPeerCode] = useState('');
   const [sendStatus, setSendStatus] = useState<string | null>(null);
   const [acceptFolderId, setAcceptFolderId] = useState<string>('');
+  const [dropFileCode, setDropFileCode] = useState('');
 
   const refreshState = useCallback(async () => {
     const [st, offers] = await Promise.all([
@@ -158,6 +162,70 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
       const res = await window.mvApi.mvDropEnsureFirewall();
       setSendStatus(res.message);
       onToast(res.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUsbBridge = async () => {
+    setBusy(true);
+    try {
+      const res = await window.mvApi.mvDropStartUsbBridge();
+      setSendStatus(res.message);
+      if (res.ok) retroSfx.success();
+      onToast(res.message);
+      await refreshState();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportMvDropFile = async () => {
+    const code = (dropFileCode || sessionInfo?.pairingCode || '').trim();
+    if (code.replace(/[^A-Za-z0-9]/g, '').length < 4) {
+      onToast('Enter a Private Transfer Code (at least 4 characters) first');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await window.mvApi.mvDropExportFile({
+        pairingCode: code,
+        itemIds: Array.from(pickedItemIds),
+        folderIds: Array.from(pickedFolderIds),
+      });
+      if (res) {
+        retroSfx.success();
+        setSendStatus(
+          `Saved encrypted .mvdrop file (${res.itemCount} items, ${formatBytes(res.bytes)}) — share via Windows Quick Share or USB, then import on phone with code ${code}!`
+        );
+        onToast(`Exported ${res.itemCount} encrypted item(s) to .mvdrop`);
+      }
+    } catch (err) {
+      retroSfx.error();
+      onToast(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportMvDropFile = async () => {
+    const code = (dropFileCode || sessionInfo?.pairingCode || '').trim();
+    if (code.replace(/[^A-Za-z0-9]/g, '').length < 4) {
+      onToast('Enter the Private Transfer Code used to encrypt the .mvdrop file');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await window.mvApi.mvDropImportFile({ pairingCode: code });
+      if (res) {
+        onManifestUpdated(res.manifest);
+        retroSfx.success();
+        setSendStatus(`Decrypted & merged ${res.importedItems} item(s) from .mvdrop transfer file!`);
+        onToast(`Imported ${res.importedItems} encrypted item(s)`);
+      }
+    } catch (err) {
+      retroSfx.error();
+      onToast(err instanceof Error ? err.message : 'Wrong Private Code or invalid .mvdrop file');
     } finally {
       setBusy(false);
     }
@@ -284,9 +352,11 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               </span>
             </div>
             <p className="text-xs text-[var(--mv-text-muted)] mt-1 max-w-2xl">
-              Point your phone camera at the QR code in MV Mobile to automatically synchronize
-              passwords, people, notes, folders, and files in BOTH directions — 100% offline over
-              Wi-Fi, Hotspot, or Bluetooth Tether.
+              QuickShare-style multi-transport encrypted sync: works over{' '}
+              <strong className="text-sky-300">Native Bluetooth RFCOMM</strong> (no Wi-Fi needed),{' '}
+              <strong className="text-emerald-300">Wi-Fi / Hotspot</strong>,{' '}
+              <strong className="text-amber-300">USB Cable Direct</strong>, or air-gapped{' '}
+              <strong className="text-white">.mvdrop</strong> files — 100% offline.
             </p>
           </div>
         </div>
@@ -336,12 +406,21 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                 Live QR Auto-Sync Bridge
               </div>
               {sessionInfo ? (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    className="mv-btn py-1.5 px-3 text-xs"
+                    onClick={handleUsbBridge}
+                    disabled={busy}
+                    title="Forward sync port over USB cable via ADB so plugged-in Android syncs at 100+ MB/s with zero Wi-Fi"
+                  >
+                    <Usb size={13} className="text-amber-400" />{' '}
+                    {sessionInfo.usbBridgeActive ? 'USB Active' : 'USB Bridge'}
+                  </button>
                   <button
                     className="mv-btn py-1.5 px-3 text-xs"
                     onClick={handleAllowFirewall}
                     disabled={busy}
-                    title="Allow MV Drop through Windows Defender Firewall so your phone connects reliably"
+                    title="Allow MV Drop app & TCP port through Windows Defender Firewall"
                   >
                     <Shield size={13} className="text-sky-400" /> Allow Firewall
                   </button>
@@ -385,14 +464,17 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                   and sync both devices in one tap.
                 </p>
                 <div className="flex flex-wrap justify-center gap-2 pt-2 text-[11px] text-[var(--mv-text-muted)]">
-                  <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Wifi size={12} className="text-emerald-400" /> Auto Wi-Fi IP Detection
+                  <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-400/30 text-sky-200 inline-flex items-center gap-1.5">
+                    <Bluetooth size={12} className="text-sky-400" /> Native Bluetooth RFCOMM
                   </span>
                   <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <ArrowLeftRight size={12} className="text-sky-400" /> Two-Way Auto-Sync
+                    <Wifi size={12} className="text-emerald-400" /> Wi-Fi / Hotspot Auto-Discovery
                   </span>
                   <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Lock size={12} className="text-amber-400" /> Rust AES-256-GCM Core
+                    <Usb size={12} className="text-amber-400" /> USB Direct Cable
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
+                    <Lock size={12} className="text-emerald-400" /> Encrypted .mvdrop File
                   </span>
                 </div>
               </div>
@@ -443,6 +525,41 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                         <span className="mv-switch-thumb" />
                       </button>
                     </label>
+                  </div>
+
+                  {/* Active Transports Strip (Bluetooth + Wi-Fi + USB) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <div
+                      className={`px-3 py-2 rounded-xl border flex items-center gap-2 ${
+                        sessionInfo.btActive
+                          ? 'bg-sky-500/12 border-sky-400/40 text-sky-200'
+                          : 'bg-black/35 border-white/10 text-[var(--mv-text-muted)]'
+                      }`}
+                    >
+                      <Bluetooth size={14} className={sessionInfo.btActive ? 'text-sky-400 shrink-0' : 'opacity-60 shrink-0'} />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white truncate">
+                          {sessionInfo.btActive ? 'Bluetooth RFCOMM: ON' : 'Bluetooth: Off'}
+                        </div>
+                        <div className="font-mono text-[10px] opacity-80 truncate">
+                          {sessionInfo.btActive
+                            ? `${sessionInfo.btMac || 'Active'} · Ch ${sessionInfo.btChannel}`
+                            : sessionInfo.btError || 'Turn on Windows Bluetooth'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-3 py-2 rounded-xl border bg-emerald-500/10 border-emerald-400/35 text-emerald-200 flex items-center gap-2">
+                      <Wifi size={14} className="text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white truncate">
+                          Wi-Fi + USB {sessionInfo.usbBridgeActive ? '(USB ON)' : 'Ready'}
+                        </div>
+                        <div className="font-mono text-[10px] opacity-80 truncate">
+                          {sessionInfo.hostIp}:{sessionInfo.port}
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Smart IP Selector (if PC has multiple adapters) */}
@@ -531,17 +648,63 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
             </div>
 
             {incoming.length === 0 ? (
-              <div className="flex-1 flex flex-col justify-center gap-3 py-4 text-xs text-[var(--mv-text-muted)]">
+              <div className="flex-1 flex flex-col justify-between gap-3 py-2 text-xs text-[var(--mv-text-muted)]">
                 <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2">
                   <div className="font-semibold text-white flex items-center gap-1.5">
-                    <Radio size={14} className="text-[var(--mv-primary)]" /> How to Connect in 5 Seconds
+                    <Radio size={14} className="text-[var(--mv-primary)]" /> 4 Ways to Connect (Zero Cloud)
                   </div>
                   <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed">
-                    <li>Keep PC &amp; Android on the same Wi-Fi (or connect PC to your phone Hotspot).</li>
-                    <li>Click <strong>Allow Firewall</strong> once so Windows allows local LAN sync.</li>
-                    <li>Open <strong>MV Mobile → MV Drop → Scan PC QR &amp; Auto-Sync</strong>.</li>
-                    <li>Both devices exchange encrypted vaults automatically via ECDH + AES-256-GCM!</li>
+                    <li>
+                      <strong className="text-sky-300">Bluetooth QuickShare (No Wi-Fi needed):</strong>{' '}
+                      Pair your phone in Windows Bluetooth once, then scan this QR or tap your PC name in MV Mobile!
+                    </li>
+                    <li>
+                      <strong className="text-emerald-300">Wi-Fi / Hotspot Auto-Sync:</strong>{' '}
+                      Same Wi-Fi/Hotspot + click <strong>Allow Firewall</strong> once, then scan QR.
+                    </li>
+                    <li>
+                      <strong className="text-amber-300">USB Cable Direct (100+ MB/s):</strong>{' '}
+                      Plug USB cable + click <strong>USB Bridge</strong>, then tap Sync on phone.
+                    </li>
+                    <li>
+                      <strong className="text-white">Encrypted .mvdrop File:</strong>{' '}
+                      Export below &amp; share via Windows Quick Share or USB drive!
+                    </li>
                   </ol>
+                </div>
+
+                {/* Air-Gapped Encrypted .mvdrop File Transfer */}
+                <div className="p-3.5 rounded-xl bg-black/40 border border-[var(--mv-border)] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-white text-xs flex items-center gap-1.5">
+                      <Lock size={13} className="text-[var(--mv-primary)]" /> Offline .mvdrop Encrypted File
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--mv-primary)]">PBKDF2 + AES-256-GCM</span>
+                  </div>
+                  <input
+                    className="mv-input w-full font-mono uppercase tracking-widest text-xs"
+                    placeholder={sessionInfo?.pairingCode ? `Code (default ${sessionInfo.pairingCode})` : 'Private Transfer Code (e.g. ABCD-1234)'}
+                    value={dropFileCode}
+                    onChange={(e) => setDropFileCode(e.target.value.toUpperCase())}
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      className="mv-btn py-1.5 text-xs justify-center"
+                      disabled={busy}
+                      onClick={handleExportMvDropFile}
+                    >
+                      <Upload size={13} className="text-emerald-400" /> Export .mvdrop
+                    </button>
+                    <button
+                      type="button"
+                      className="mv-btn py-1.5 text-xs justify-center"
+                      disabled={busy}
+                      onClick={handleImportMvDropFile}
+                    >
+                      <Download size={13} className="text-sky-400" /> Import .mvdrop
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (

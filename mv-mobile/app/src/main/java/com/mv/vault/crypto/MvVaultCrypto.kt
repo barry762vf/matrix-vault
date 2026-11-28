@@ -26,12 +26,12 @@ object MvVaultCrypto {
 
     fun randomBytes(len: Int): ByteArray = ByteArray(len).also { rng.nextBytes(it) }
 
-    fun deriveKek(password: String, salt: ByteArray): ByteArray {
+    fun deriveKek(password: String, salt: ByteArray, iterations: Int = PBKDF2_ITERATIONS): ByteArray {
         if (RustCryptoBridge.isNativeLoaded) {
-            val out = RustCryptoBridge.nativeDerivePbkdf2(password, salt, PBKDF2_ITERATIONS)
+            val out = RustCryptoBridge.nativeDerivePbkdf2(password, salt, iterations)
             if (out.size == 32) return out
         }
-        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 256)
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         return factory.generateSecret(spec).encoded
     }

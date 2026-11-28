@@ -163,3 +163,79 @@ export function decryptDropBundle(
   plain.fill(0);
   return parsed;
 }
+
+export interface MvDropOfflineFile {
+  protocol: 'MV-DROP-FILE-1';
+  saltBase64: string;
+  iterations: number;
+  nonceBase64: string;
+  tagBase64: string;
+  ciphertextBase64: string;
+}
+
+/**
+ * Air-gapped offline `.mvdrop` encrypted transfer file (PBKDF2-SHA256 + AES-256-GCM).
+ * 100% compatible with MV Mobile's Rust crypto core so users can share via Quick Share, USB, or Nearby Share.
+ */
+export function encryptOfflineDropFile(
+  pairingCode: string,
+  bundle: MvDropPayloadBundle
+): MvDropOfflineFile {
+  const cleanCode = normalizePairingCode(pairingCode);
+  if (cleanCode.length < 4) {
+    throw new Error('Private Transfer Code must be at least 4 characters');
+  }
+  const salt = crypto.randomBytes(16);
+  const iterations = 120_000;
+  const key = crypto.pbkdf2Sync(cleanCode, salt, iterations, 32, 'sha256');
+  const nonce = crypto.randomBytes(12);
+  const aad = Buffer.from('MV-DROP-FILE-1', 'utf8');
+  const plain = Buffer.from(JSON.stringify(bundle), 'utf8');
+  try {
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(aad);
+    const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      protocol: 'MV-DROP-FILE-1',
+      saltBase64: salt.toString('base64'),
+      iterations,
+      nonceBase64: nonce.toString('base64'),
+      tagBase64: tag.toString('base64'),
+      ciphertextBase64: encrypted.toString('base64'),
+    };
+  } finally {
+    key.fill(0);
+    plain.fill(0);
+  }
+}
+
+export function decryptOfflineDropFile(
+  pairingCode: string,
+  fileData: MvDropOfflineFile
+): MvDropPayloadBundle {
+  if (fileData.protocol !== 'MV-DROP-FILE-1') {
+    throw new Error('Not a valid MV Drop encrypted transfer file');
+  }
+  const cleanCode = normalizePairingCode(pairingCode);
+  const salt = Buffer.from(fileData.saltBase64, 'base64');
+  const iterations = Math.max(10_000, Math.min(600_000, fileData.iterations || 120_000));
+  const key = crypto.pbkdf2Sync(cleanCode, salt, iterations, 32, 'sha256');
+  const nonce = Buffer.from(fileData.nonceBase64, 'base64');
+  const tag = Buffer.from(fileData.tagBase64, 'base64');
+  const ciphertext = Buffer.from(fileData.ciphertextBase64, 'base64');
+  const aad = Buffer.from('MV-DROP-FILE-1', 'utf8');
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const parsed = JSON.parse(plain.toString('utf8')) as MvDropPayloadBundle;
+    plain.fill(0);
+    return parsed;
+  } catch {
+    throw new Error('Wrong Private Transfer Code or corrupted .mvdrop file');
+  } finally {
+    key.fill(0);
+  }
+}

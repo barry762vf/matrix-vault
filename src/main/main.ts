@@ -565,6 +565,34 @@ function registerIpcHandlers(): void {
     ) => mvDropServer.setQrOptions(options)
   );
   ipcMain.handle('mv:dropEnsureFirewall', () => mvDropServer.ensureWindowsFirewallRule());
+  ipcMain.handle('mv:dropStartUsbBridge', () => mvDropServer.startUsbCableBridge());
+  ipcMain.handle(
+    'mv:dropExportFile',
+    async (_evt, args: { pairingCode: string; itemIds: string[]; folderIds: string[] }) => {
+      const save = await dialog.showSaveDialog({
+        title: 'Save Encrypted MV Drop File (.mvdrop)',
+        defaultPath: `MV-Transfer-${new Date().toISOString().slice(0, 10)}.mvdrop`,
+        filters: [{ name: 'MV Encrypted Transfer', extensions: ['mvdrop'] }],
+      });
+      if (save.canceled || !save.filePath) return null;
+      return mvDropServer.exportEncryptedDropFile(
+        save.filePath,
+        args.pairingCode,
+        args.itemIds,
+        args.folderIds
+      );
+    }
+  );
+  ipcMain.handle('mv:dropImportFile', async (_evt, args: { pairingCode: string }) => {
+    const picked = await dialog.showOpenDialog({
+      title: 'Import Encrypted MV Drop File (.mvdrop)',
+      properties: ['openFile'],
+      filters: [{ name: 'MV Encrypted Transfer', extensions: ['mvdrop'] }],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    const res = await mvDropServer.importEncryptedDropFile(picked.filePaths[0], args.pairingCode);
+    return { ...res, manifest: vaultManager.getManifest() };
+  });
   ipcMain.handle('mv:dropStopSession', () => mvDropServer.stopSession());
   ipcMain.handle('mv:dropGetStatus', () => mvDropServer.getStatus());
   ipcMain.handle('mv:dropListIncoming', () => mvDropServer.listPendingOffers());

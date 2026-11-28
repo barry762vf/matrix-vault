@@ -1,23 +1,30 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import QRCode from 'qrcode';
 import {
   computePairProof,
   computeSafetyCode,
   decryptDropBundle,
+  decryptOfflineDropFile,
   deriveDropSessionKey,
   encryptDropBundle,
+  encryptOfflineDropFile,
   generateEphemeralEcdhKeyPair,
   generatePrivatePairingCode,
   type MvDropEncryptedEnvelope,
   type MvDropKeyPair,
+  type MvDropOfflineFile,
   type MvDropPayloadBundle,
   verifyPairProof,
 } from '../../shared/mvDropCrypto';
 import type { VaultFolder, VaultItem } from '../../shared/types';
 import type { VaultManager } from '../vault/vaultManager';
+
+export const MV_DROP_DEFAULT_PORT = 45821;
 
 export interface MvDropSessionInfo {
   active: boolean;
@@ -29,6 +36,11 @@ export interface MvDropSessionInfo {
   hostIp: string;
   allLocalIps: string[];
   port: number;
+  btActive: boolean;
+  btMac: string | null;
+  btChannel: number | null;
+  btError: string | null;
+  usbBridgeActive: boolean;
   qrSvgDataUrl: string;
   qrPayload: string;
   expiresAt: string;
@@ -158,6 +170,12 @@ export class MvDropServer {
   private port = 0;
   private hostIp = '127.0.0.1';
   private allLocalIps: string[] = [];
+  private btProcess: ChildProcess | null = null;
+  private btActive = false;
+  private btMac: string | null = null;
+  private btChannel: number | null = null;
+  private btError: string | null = null;
+  private usbBridgeActive = false;
   private qrSvgDataUrl = '';
   private qrPayload = '';
   private expiresAt = '';
@@ -182,6 +200,11 @@ export class MvDropServer {
       hostIp: this.hostIp,
       allLocalIps: this.allLocalIps,
       port: this.port,
+      btActive: this.btActive,
+      btMac: this.btMac,
+      btChannel: this.btChannel,
+      btError: this.btError,
+      usbBridgeActive: this.usbBridgeActive,
       qrSvgDataUrl: this.qrSvgDataUrl,
       qrPayload: this.qrPayload,
       expiresAt: this.expiresAt,
@@ -195,18 +218,136 @@ export class MvDropServer {
     return Array.from(this.pendingOffers.values()).map((o) => o.meta);
   }
 
+  private resolveBtBridgeExe(): string | null {
+    if (process.platform !== 'win32') return null;
+    const candidates = [
+      process.resourcesPath ? path.join(process.resourcesPath, 'mv-bt-bridge.exe') : '',
+      path.join(process.cwd(), 'build', 'mv-bt-bridge.exe'),
+      path.join(__dirname, '..', '..', '..', 'build', 'mv-bt-bridge.exe'),
+    ].filter(Boolean);
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+    return null;
+  }
+
+  private async startBluetoothBridge(localPort: number): Promise<void> {
+    this.stopBluetoothBridge();
+    const exe = this.resolveBtBridgeExe();
+    if (!exe) {
+      this.btActive = false;
+      this.btError = 'Bluetooth bridge binary not found';
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      try {
+        const proc = spawn(exe, [String(localPort)], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        this.btProcess = proc;
+
+        let buf = '';
+        proc.stdout?.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          const nl = buf.indexOf('\n');
+          if (nl >= 0 && !settled) {
+            const line = buf.slice(0, nl).trim();
+            try {
+              const info = JSON.parse(line) as {
+                ready?: boolean;
+                btMac?: string;
+                channel?: number;
+                error?: string;
+              };
+              if (info.ready) {
+                this.btActive = true;
+                this.btMac = info.btMac || null;
+                this.btChannel = info.channel ?? null;
+                this.btError = null;
+              } else {
+                this.btActive = false;
+                this.btError = info.error || 'Bluetooth RFCOMM unavailable';
+              }
+            } catch {
+              this.btActive = false;
+              this.btError = 'Unexpected Bluetooth bridge output';
+            }
+            done();
+          }
+        });
+
+        proc.on('exit', () => {
+          if (this.btProcess === proc) {
+            this.btProcess = null;
+            this.btActive = false;
+          }
+          done();
+        });
+
+        proc.on('error', (err) => {
+          this.btActive = false;
+          this.btError = err.message;
+          done();
+        });
+
+        setTimeout(() => {
+          if (!settled) {
+            this.btError = 'Bluetooth bridge startup timed out';
+            done();
+          }
+        }, 2500);
+      } catch (err) {
+        this.btActive = false;
+        this.btError = err instanceof Error ? err.message : 'Bluetooth failed';
+        done();
+      }
+    });
+  }
+
+  private stopBluetoothBridge(): void {
+    if (this.btProcess) {
+      try {
+        this.btProcess.kill();
+      } catch {
+        // Ignore kill error
+      }
+      this.btProcess = null;
+    }
+    this.btActive = false;
+    this.btMac = null;
+    this.btChannel = null;
+    this.btError = null;
+  }
+
   /**
-   * Attempts to add a Windows Defender Firewall inbound rule for the current MV executable
-   * so phones on the same Wi-Fi/Hotspot can connect effortlessly without manual firewall setup.
+   * Adds BOTH program-based and explicit TCP port inbound rules across private/public/domain profiles
+   * so Windows Defender Firewall never blocks Wi-Fi/Hotspot MV Drop connections.
    */
   public async ensureWindowsFirewallRule(): Promise<{ ok: boolean; message: string }> {
     if (process.platform !== 'win32') {
       return { ok: true, message: 'No Windows Firewall rule needed on this OS.' };
     }
     const exePath = process.execPath;
-    const ruleName = 'MV Matrix Vault (MV Drop LAN Sync)';
+    const activePort = this.port || MV_DROP_DEFAULT_PORT;
+    const progRule = 'MV Matrix Vault (MV Drop App)';
+    const portRule = `MV Matrix Vault (MV Drop TCP ${activePort})`;
     return new Promise((resolve) => {
-      const cmd = `netsh advfirewall firewall show rule name="${ruleName}" >nul 2>&1 || netsh advfirewall firewall add rule name="${ruleName}" dir=in action=allow program="${exePath}" enable=yes profile=private,public`;
+      const cmd = [
+        `netsh advfirewall firewall delete rule name="${progRule}" >nul 2>&1`,
+        `netsh advfirewall firewall delete rule name="${portRule}" >nul 2>&1`,
+        `netsh advfirewall firewall add rule name="${progRule}" dir=in action=allow program="${exePath}" enable=yes profile=private,public,domain`,
+        `netsh advfirewall firewall add rule name="${portRule}" dir=in action=allow protocol=TCP localport=${activePort} enable=yes profile=private,public,domain`,
+      ].join(' & ');
       execFile(
         'powershell.exe',
         [
@@ -219,19 +360,105 @@ export class MvDropServer {
             resolve({
               ok: false,
               message:
-                'Windows Firewall prompt was canceled. Make sure Wi-Fi is set to Private or allow MV in Windows Defender Firewall.',
+                'Windows Firewall prompt was canceled. Tip: Bluetooth QuickShare & USB Bridge work WITHOUT Firewall!',
             });
           } else {
-            resolve({ ok: true, message: 'Windows Firewall rule enabled for MV Drop!' });
+            resolve({
+              ok: true,
+              message: `Windows Firewall enabled for MV Drop (App + TCP port ${activePort})!`,
+            });
           }
         }
       );
     });
   }
 
+  /**
+   * USB Cable Direct Bridge (`adb reverse tcp:<port> tcp:<port>`):
+   * Lets a USB-plugged Android phone sync at 100+ MB/s via 127.0.0.1:<port> with zero Wi-Fi & zero Bluetooth!
+   */
+  public async startUsbCableBridge(): Promise<{ ok: boolean; message: string }> {
+    const activePort = this.port || MV_DROP_DEFAULT_PORT;
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const androidHome = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
+    const adbCandidates = [
+      androidHome ? path.join(androidHome, 'platform-tools', 'adb.exe') : '',
+      localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
+      'adb',
+    ].filter(Boolean);
+
+    const adbExe =
+      adbCandidates.find((c) => c !== 'adb' && fs.existsSync(c)) || 'adb';
+
+    return new Promise((resolve) => {
+      execFile(adbExe, ['reverse', `tcp:${activePort}`, `tcp:${activePort}`], (err, _out, stderr) => {
+        if (err) {
+          this.usbBridgeActive = false;
+          const detail = (stderr || err.message || '').trim();
+          resolve({
+            ok: false,
+            message: detail.includes('no devices')
+              ? 'No Android phone detected on USB. Plug in USB cable & enable USB Debugging, or use Bluetooth QuickShare!'
+              : `USB Bridge unavailable (${detail || 'adb not found'}). Use Bluetooth QuickShare or Wi-Fi instead!`,
+          });
+        } else {
+          this.usbBridgeActive = true;
+          this.onEvent('mv-drop:usb-ready', { port: activePort });
+          resolve({
+            ok: true,
+            message: `USB Direct Bridge active on port ${activePort}! Tap Scan PC QR or Sync on your phone now.`,
+          });
+        }
+      });
+    });
+  }
+
+  /** Export selected or all vault items to an air-gapped Private-Code-encrypted `.mvdrop` file */
+  public async exportEncryptedDropFile(
+    savePath: string,
+    pairingCode: string,
+    itemIds: string[],
+    folderIds: string[]
+  ): Promise<{ savedPath: string; itemCount: number; folderCount: number; bytes: number }> {
+    if (!this.vaultManager.isUnlocked()) throw new Error('Unlock your vault first.');
+    const manifest = this.vaultManager.getManifest();
+    const useItems =
+      itemIds.length > 0 || folderIds.length > 0
+        ? itemIds
+        : manifest.items.filter((i) => !i.deletedAt).map((i) => i.id);
+    const useFolders =
+      itemIds.length > 0 || folderIds.length > 0
+        ? folderIds
+        : manifest.folders.filter((f) => !f.deletedAt).map((f) => f.id);
+
+    const bundle = await this.buildBundleFromVault(useItems, useFolders);
+    const encrypted = encryptOfflineDropFile(pairingCode, bundle);
+    const json = JSON.stringify(encrypted);
+    await fs.promises.writeFile(savePath, json, 'utf8');
+    return {
+      savedPath: savePath,
+      itemCount: bundle.items.length,
+      folderCount: bundle.folders.length,
+      bytes: Buffer.byteLength(json, 'utf8'),
+    };
+  }
+
+  /** Import and merge a Private-Code-encrypted `.mvdrop` file into this vault */
+  public async importEncryptedDropFile(
+    filePath: string,
+    pairingCode: string
+  ): Promise<{ importedItems: number }> {
+    if (!this.vaultManager.isUnlocked()) throw new Error('Unlock your vault first.');
+    const raw = await fs.promises.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as MvDropOfflineFile;
+    const bundle = decryptOfflineDropFile(pairingCode, parsed);
+    const importedItems = await this.mergeBundleIntoVault(bundle);
+    return { importedItems };
+  }
+
   private async rebuildQr(): Promise<void> {
     const deviceName = os.hostname() || 'MV-PC';
-    // v2 compact QR carries ALL ranked LAN IPs so phone races them in parallel & connects automatically!
+    // v2 compact QR carries ALL ranked LAN IPs + Bluetooth RFCOMM MAC so phone auto-selects USB / Wi-Fi / Bluetooth!
     const payloadObj: Record<string, unknown> = {
       v: 2,
       h: this.hostIp,
@@ -240,6 +467,9 @@ export class MvDropServer {
       s: this.sessionId,
       d: deviceName,
     };
+    if (this.btActive && this.btMac) {
+      payloadObj.bt = this.btMac;
+    }
     if (this.includeCodeInQr) {
       payloadObj.c = this.pairingCode;
     }
@@ -535,13 +765,28 @@ export class MvDropServer {
       }
     });
 
-    await new Promise<void>((resolve, reject) => {
-      this.server!.once('error', reject);
-      this.server!.listen(0, '0.0.0.0', () => resolve());
-    });
+    // Prefer fixed port 45821 (matches Firewall & USB ADB rules), fallback to random ephemeral port
+    const bindServer = (listenPort: number) =>
+      new Promise<void>((resolve, reject) => {
+        const onErr = (err: Error) => reject(err);
+        this.server!.once('error', onErr);
+        this.server!.listen(listenPort, '0.0.0.0', () => {
+          this.server!.removeListener('error', onErr);
+          resolve();
+        });
+      });
+
+    try {
+      await bindServer(MV_DROP_DEFAULT_PORT);
+    } catch {
+      await bindServer(0);
+    }
 
     const address = this.server.address();
     this.port = typeof address === 'object' && address ? address.port : 0;
+
+    // Launch Native Windows Bluetooth RFCOMM QuickShare bridge (zero Wi-Fi needed!)
+    await this.startBluetoothBridge(this.port);
     await this.rebuildQr();
 
     const expDate = new Date(Date.now() + 15 * 60 * 1000);
@@ -786,6 +1031,8 @@ export class MvDropServer {
   }
 
   public stopSession(): void {
+    this.stopBluetoothBridge();
+    this.usbBridgeActive = false;
     if (this.expiryTimer) {
       clearTimeout(this.expiryTimer);
       this.expiryTimer = null;

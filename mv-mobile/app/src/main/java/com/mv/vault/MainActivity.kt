@@ -40,10 +40,33 @@ class MainActivity : ComponentActivity() {
     private var hasCameraPermission by mutableStateOf(false)
     private var lockSignal by mutableIntStateOf(0)
     private var importedItemState by mutableStateOf<MvItem?>(null)
+    private var importedMvDropJson by mutableStateOf<String?>(null)
+    private var pendingExportJson: String? = null
     private var suppressNextBackgroundLock = false
 
     private val clipHandler = Handler(Looper.getMainLooper())
     private var clipClearRunnable: Runnable? = null
+
+    private val mvDropImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            suppressNextBackgroundLock = false
+            if (uri == null || !repo.isUnlocked()) return@registerForActivityResult
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!text.isNullOrBlank()) importedMvDropJson = text
+            } catch (_: Exception) {}
+        }
+
+    private val mvDropExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            suppressNextBackgroundLock = false
+            val payload = pendingExportJson
+            pendingExportJson = null
+            if (uri == null || payload == null) return@registerForActivityResult
+            try {
+                contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            } catch (_: Exception) {}
+        }
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -146,7 +169,18 @@ class MainActivity : ComponentActivity() {
                     } catch (_: Exception) {}
                 },
                 externalImportedItem = importedItemState,
-                onExternalImportConsumed = { importedItemState = null }
+                onExternalImportConsumed = { importedItemState = null },
+                importedMvDropJson = importedMvDropJson,
+                onImportedMvDropConsumed = { importedMvDropJson = null },
+                onPickMvDropFileToImport = {
+                    suppressNextBackgroundLock = true
+                    mvDropImportLauncher.launch(arrayOf("*/*"))
+                },
+                onSaveMvDropFile = { suggestedName, jsonContent ->
+                    pendingExportJson = jsonContent
+                    suppressNextBackgroundLock = true
+                    mvDropExportLauncher.launch(suggestedName)
+                }
             )
         }
     }

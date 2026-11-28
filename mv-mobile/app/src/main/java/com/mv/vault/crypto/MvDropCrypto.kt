@@ -176,4 +176,66 @@ object MvDropCrypto {
         val plain = cipher.doFinal(combined)
         return String(plain, Charsets.UTF_8)
     }
+
+    /**
+     * Air-gapped offline `.mvdrop` file encryption (PBKDF2-SHA256 + AES-256-GCM).
+     * 100% wire-compatible with PC Desktop's encryptOfflineDropFile / decryptOfflineDropFile.
+     */
+    fun encryptOfflineDropFile(pairingCode: String, bundleJson: String): String {
+        val cleanCode = normalizePairingCode(pairingCode)
+        require(cleanCode.length >= 4) { "Private Transfer Code must be at least 4 characters" }
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        val iterations = 120_000
+        val key = MvVaultCrypto.deriveKek(cleanCode, salt, iterations)
+        val nonce = ByteArray(12).also { rng.nextBytes(it) }
+        val aad = "MV-DROP-FILE-1".toByteArray(Charsets.UTF_8)
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad)
+            val full = cipher.doFinal(bundleJson.toByteArray(Charsets.UTF_8))
+            val ct = full.copyOfRange(0, full.size - 16)
+            val tag = full.copyOfRange(full.size - 16, full.size)
+            return JSONObject().apply {
+                put("protocol", "MV-DROP-FILE-1")
+                put("saltBase64", Base64.encodeToString(salt, Base64.NO_WRAP))
+                put("iterations", iterations)
+                put("nonceBase64", Base64.encodeToString(nonce, Base64.NO_WRAP))
+                put("tagBase64", Base64.encodeToString(tag, Base64.NO_WRAP))
+                put("ciphertextBase64", Base64.encodeToString(ct, Base64.NO_WRAP))
+            }.toString()
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    fun decryptOfflineDropFile(pairingCode: String, fileJson: String): String {
+        val obj = JSONObject(fileJson)
+        require(obj.optString("protocol") == "MV-DROP-FILE-1") {
+            "Not a valid MV Drop encrypted transfer file"
+        }
+        val cleanCode = normalizePairingCode(pairingCode)
+        val salt = Base64.decode(obj.getString("saltBase64"), Base64.DEFAULT)
+        val iterations = obj.optInt("iterations", 120_000).coerceIn(10_000, 600_000)
+        val key = MvVaultCrypto.deriveKek(cleanCode, salt, iterations)
+        val nonce = Base64.decode(obj.getString("nonceBase64"), Base64.DEFAULT)
+        val tag = Base64.decode(obj.getString("tagBase64"), Base64.DEFAULT)
+        val ct = Base64.decode(obj.getString("ciphertextBase64"), Base64.DEFAULT)
+        val combined = ByteArray(ct.size + tag.size).apply {
+            System.arraycopy(ct, 0, this, 0, ct.size)
+            System.arraycopy(tag, 0, this, ct.size, tag.size)
+        }
+        val aad = "MV-DROP-FILE-1".toByteArray(Charsets.UTF_8)
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad)
+            val plain = cipher.doFinal(combined)
+            return String(plain, Charsets.UTF_8)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Wrong Private Transfer Code or corrupted .mvdrop file")
+        } finally {
+            key.fill(0)
+        }
+    }
 }

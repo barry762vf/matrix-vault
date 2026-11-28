@@ -13,8 +13,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.mv.vault.R
 import com.mv.vault.crypto.MvVaultCrypto
 import com.mv.vault.data.*
@@ -66,7 +69,11 @@ fun MvMobileApp(
     hasCameraPermission: Boolean,
     onOpenUrl: (String) -> Unit,
     externalImportedItem: MvItem?,
-    onExternalImportConsumed: () -> Unit
+    onExternalImportConsumed: () -> Unit,
+    importedMvDropJson: String? = null,
+    onImportedMvDropConsumed: () -> Unit = {},
+    onPickMvDropFileToImport: () -> Unit = {},
+    onSaveMvDropFile: (String, String) -> Unit = { _, _ -> }
 ) {
     var themeId by remember { mutableStateOf("phosphor-green") }
     var fxIntensity by remember { mutableFloatStateOf(0.24f) }
@@ -85,6 +92,7 @@ fun MvMobileApp(
     var showSettingsModal by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var qrNeedsCode by remember { mutableStateOf<ParsedQrDrop?>(null) }
+    var pendingMvDropFileJson by remember { mutableStateOf<String?>(null) }
 
     // MV Drop reactive state
     var dropSession by remember { mutableStateOf<MobileDropSession?>(null) }
@@ -92,6 +100,13 @@ fun MvMobileApp(
     var pendingDrop by remember { mutableStateOf<PendingMobileDrop?>(null) }
     var lastSyncBanner by remember { mutableStateOf<String?>(null) }
     var syncingNow by remember { mutableStateOf(false) }
+
+    LaunchedEffect(importedMvDropJson) {
+        if (!importedMvDropJson.isNullOrBlank()) {
+            pendingMvDropFileJson = importedMvDropJson
+            onImportedMvDropConsumed()
+        }
+    }
 
     val scope = rememberCoroutineScope()
 
@@ -174,16 +189,40 @@ fun MvMobileApp(
         val cur = manifest ?: return
         scope.launch {
             syncingNow = true
-            lastSyncBanner = "Probing PC Wi-Fi & negotiating ECDH P-256..."
+            lastSyncBanner = if (!parsed.btMac.isNullOrBlank()) {
+                "Auto-connecting via USB / Wi-Fi / Bluetooth RFCOMM..."
+            } else {
+                "Auto-connecting via USB / Wi-Fi & ECDH P-256..."
+            }
             try {
-                val res = dropEngine.autoSyncWithPc(parsed.ips, parsed.port, pairingCode, cur)
+                val res = dropEngine.autoSyncWithPc(parsed.ips, parsed.port, pairingCode, cur, parsed.btMac)
                 val (merged, added) = mergeIncomingDrop(cur, res.receivedDrop)
                 persist(merged)
-                lastSyncBanner = "Auto-Synced with ${res.peerDeviceName} (${res.connectedIp}) · Received $added · Sent ${res.sentCount} · Safety ${res.safetyCode}"
-                showToast("Synced with ${res.peerDeviceName} ($added received, ${res.sentCount} sent)")
+                lastSyncBanner = "Synced via ${res.connectedVia} with ${res.peerDeviceName} · +$added received · ${res.sentCount} sent · Safety ${res.safetyCode}"
+                showToast("Synced via ${res.connectedVia} (+$added received)")
             } catch (e: Exception) {
                 lastSyncBanner = "Sync failed: ${e.message}"
                 showToast(e.message ?: "Sync failed")
+            } finally {
+                syncingNow = false
+            }
+        }
+    }
+
+    fun executeBluetoothAutoSync(device: android.bluetooth.BluetoothDevice, pairingCode: String) {
+        val cur = manifest ?: return
+        scope.launch {
+            syncingNow = true
+            lastSyncBanner = "Connecting over Native Bluetooth RFCOMM..."
+            try {
+                val res = dropEngine.autoSyncOverBluetoothDevice(device, pairingCode, cur)
+                val (merged, added) = mergeIncomingDrop(cur, res.receivedDrop)
+                persist(merged)
+                lastSyncBanner = "Bluetooth QuickShare OK (${res.peerDeviceName}) · +$added received · ${res.sentCount} sent · Safety ${res.safetyCode}"
+                showToast("Bluetooth synced with ${res.peerDeviceName} (+$added received)")
+            } catch (e: Exception) {
+                lastSyncBanner = "Bluetooth sync failed: ${e.message}"
+                showToast(e.message ?: "Bluetooth sync failed")
             } finally {
                 syncingNow = false
             }
@@ -264,24 +303,26 @@ fun MvMobileApp(
                                             Image(
                                                 painter = painterResource(R.drawable.mv_logo),
                                                 contentDescription = "MV",
-                                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
                                             )
-                                            Spacer(Modifier.width(10.dp))
+                                            Spacer(Modifier.width(12.dp))
                                         }
                                         Column {
                                             Text(
                                                 currentManifest.vaultName,
                                                 color = Color.White,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp,
+                                                fontSize = 17.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 if (screenShieldEnabled) "Rust AES-256-GCM · Shield On" else "Shield Paused",
                                                 color = if (screenShieldEnabled) palette.primary else palette.amber,
-                                                fontSize = 10.sp,
-                                                fontFamily = FontFamily.Monospace
+                                                fontSize = 11.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -323,16 +364,34 @@ fun MvMobileApp(
                         },
                         bottomBar = {
                             if (!isWideScreen) {
+                                // 5 clean spacious tabs on phones (Intel Map lives right inside Overview quick-pills!)
+                                val phoneTabs = listOf(
+                                    MvTab.OVERVIEW,
+                                    MvTab.PASSWORDS,
+                                    MvTab.PEOPLE,
+                                    MvTab.NOTES,
+                                    MvTab.DROP
+                                )
                                 NavigationBar(
-                                    containerColor = palette.panel.copy(alpha = 0.96f),
+                                    containerColor = palette.panel.copy(alpha = 0.97f),
                                     tonalElevation = 0.dp
                                 ) {
-                                    MvTab.entries.forEach { t ->
+                                    phoneTabs.forEach { t ->
+                                        val isSelected = activeTab == t || (t == MvTab.OVERVIEW && activeTab == MvTab.INTEL)
                                         NavigationBarItem(
-                                            selected = activeTab == t,
+                                            selected = isSelected,
                                             onClick = { activeTab = t; activeFolderId = null; starredOnly = false },
-                                            icon = { Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(20.dp)) },
-                                            label = { Text(t.label, fontSize = 9.sp, maxLines = 1) },
+                                            icon = { Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(22.dp)) },
+                                            label = {
+                                                Text(
+                                                    if (t == MvTab.OVERVIEW) "Vault" else t.label,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
                                             colors = NavigationBarItemDefaults.colors(
                                                 selectedIconColor = palette.primary,
                                                 selectedTextColor = palette.primary,
@@ -372,6 +431,7 @@ fun MvMobileApp(
                                     },
                                     onImportFile = onPickFileToImport,
                                     onOpenDrop = { activeTab = MvTab.DROP },
+                                    onOpenIntelMap = { activeTab = MvTab.INTEL },
                                     onOpenItem = { it ->
                                         if (it.kind == "file") viewerItem = it
                                         else if (it.kind == "password") activeTab = MvTab.PASSWORDS
@@ -448,6 +508,27 @@ fun MvMobileApp(
                                             code
                                         )
                                     },
+                                    onUsbAutoSync = { code ->
+                                        executeQrAutoSync(
+                                            ParsedQrDrop(listOf("127.0.0.1"), MvDropEngine.DEFAULT_PORT, "", "MV PC (USB)", code),
+                                            code
+                                        )
+                                    },
+                                    onBluetoothAutoSync = { dev, code ->
+                                        executeBluetoothAutoSync(dev, code)
+                                    },
+                                    onExportMvDrop = { code ->
+                                        scope.launch {
+                                            try {
+                                                val encryptedJson = dropEngine.exportOfflineDropFile(code, currentManifest)
+                                                onSaveMvDropFile("MV-Mobile-Transfer.mvdrop", encryptedJson)
+                                                showToast("Choose where to save encrypted .mvdrop file")
+                                            } catch (e: Exception) {
+                                                showToast(e.message ?: "Export failed")
+                                            }
+                                        }
+                                    },
+                                    onPickMvDropImport = onPickMvDropFileToImport,
                                     onSessionChanged = { dropSession = it },
                                     onPaired = { n, c -> pairedBanner = n to c },
                                     onPendingDrop = { pendingDrop = it },
@@ -500,16 +581,19 @@ fun MvMobileApp(
                 var codeInput by remember { mutableStateOf("") }
                 AlertDialog(
                     onDismissRequest = { qrNeedsCode = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                    modifier = Modifier.fillMaxWidth(0.92f),
                     containerColor = palette.panel,
-                    title = { Text("Enter PC Private Code", color = Color.White, fontWeight = FontWeight.Bold) },
+                    title = { Text("Enter PC Private Code", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Detected ${qrManual.deviceName}. Enter the 8-character Private Code shown on your PC:", color = palette.muted, fontSize = 12.sp)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Detected ${qrManual.deviceName}. Enter the 8-character Private Code shown on your PC:", color = palette.muted, fontSize = 14.sp)
                             OutlinedTextField(
                                 value = codeInput,
                                 onValueChange = { codeInput = it.uppercase() },
                                 label = { Text("XXXX-XXXX") },
-                                singleLine = true
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     },
@@ -521,10 +605,59 @@ fun MvMobileApp(
                                 if (c.isNotBlank()) executeQrAutoSync(qrManual, c)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
-                        ) { Text("Auto-Sync", fontWeight = FontWeight.Bold) }
+                        ) { Text("Auto-Sync", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { qrNeedsCode = null }) { Text("Cancel", color = palette.muted) }
+                        TextButton(onClick = { qrNeedsCode = null }) { Text("Cancel", color = palette.muted, fontSize = 14.sp) }
+                    }
+                )
+            }
+
+            // Decrypt Imported Air-Gapped `.mvdrop` File Prompt
+            val rawDropFile = pendingMvDropFileJson
+            if (rawDropFile != null && currentManifest != null) {
+                var fileCode by remember { mutableStateOf("") }
+                var fileErr by remember { mutableStateOf<String?>(null) }
+                AlertDialog(
+                    onDismissRequest = { pendingMvDropFileJson = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                    modifier = Modifier.fillMaxWidth(0.92f),
+                    containerColor = palette.panel,
+                    title = { Text("Decrypt .mvdrop File", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Enter the Private Transfer Code used when exporting this .mvdrop file:", color = palette.muted, fontSize = 14.sp)
+                            OutlinedTextField(
+                                value = fileCode,
+                                onValueChange = { fileCode = it.uppercase() },
+                                label = { Text("Private Transfer Code") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (fileErr != null) Text(fileErr!!, color = palette.danger, fontSize = 13.sp)
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    fileErr = null
+                                    try {
+                                        val drop = dropEngine.importOfflineDropFile(fileCode.trim(), rawDropFile)
+                                        val (merged, added) = mergeIncomingDrop(currentManifest, drop)
+                                        persist(merged)
+                                        pendingMvDropFileJson = null
+                                        showToast("Decrypted & imported $added item(s) from .mvdrop!")
+                                    } catch (e: Exception) {
+                                        fileErr = e.message ?: "Wrong code or invalid file"
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
+                        ) { Text("Decrypt & Import", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingMvDropFileJson = null }) { Text("Cancel", color = palette.muted, fontSize = 14.sp) }
                     }
                 )
             }
@@ -781,6 +914,7 @@ private fun OverviewWorkspaceMobile(
     onScanQr: () -> Unit,
     onImportFile: () -> Unit,
     onOpenDrop: () -> Unit,
+    onOpenIntelMap: () -> Unit,
     onOpenItem: (MvItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onDeleteItem: (String) -> Unit
@@ -806,7 +940,7 @@ private fun OverviewWorkspaceMobile(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search vault...", color = palette.muted, fontSize = 13.sp) },
+                placeholder = { Text("Search vault...", color = palette.muted, fontSize = 15.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = palette.muted) },
                 trailingIcon = {
                     if (search.isNotEmpty()) {
@@ -831,38 +965,58 @@ private fun OverviewWorkspaceMobile(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Column {
-                                Text("Command Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            }
-                            FilterChip(
-                                selected = starredOnly,
-                                onClick = onToggleStarredFilter,
-                                label = { Text("Starred", fontSize = 11.sp) },
-                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Command Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = starredOnly,
+                                    onClick = onToggleStarredFilter,
+                                    label = { Text("Starred", fontSize = 13.sp, maxLines = 1) },
+                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenIntelMap,
+                                    label = { Text("Intel Map", fontSize = 13.sp, maxLines = 1) },
+                                    leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenDrop,
+                                    label = { Text("QuickShare", fontSize = 13.sp, maxLines = 1) },
+                                    leadingIcon = { Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = onScanQr,
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(11.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Sync PC QR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sync PC", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = onImportFile,
                                 border = BorderStroke(1.dp, palette.border),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(11.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.UploadFile, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Import File", fontSize = 12.sp, color = Color.White)
+                                Icon(Icons.Default.UploadFile, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import", fontSize = 14.sp, color = Color.White, maxLines = 1, softWrap = false)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -883,15 +1037,16 @@ private fun OverviewWorkspaceMobile(
                     Text(
                         if (activeFolderId != null) "FOLDER: ${manifest.folders.find { it.id == activeFolderId }?.name ?: ""}" else "FOLDERS",
                         color = palette.muted,
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (activeFolderId != null) {
                         TextButton(onClick = { onSelectFolder(null) }) {
-                            Text("All Folders", color = palette.primary, fontSize = 12.sp)
+                            Text("All Folders", color = palette.primary, fontSize = 13.sp)
                         }
                     }
                 }
+                Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(manifest.folders) { f ->
                         val isSel = activeFolderId == f.id
@@ -903,18 +1058,18 @@ private fun OverviewWorkspaceMobile(
                             modifier = Modifier.clickable { onSelectFolder(if (isSel) null else f) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                Icon(Icons.Default.Folder, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                                Text(f.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Icon(Icons.Default.Folder, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                Text(f.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 if (!f.pinHash.isNullOrBlank()) {
                                     Icon(
                                         Icons.Default.Lock,
                                         contentDescription = "PIN",
                                         tint = if (isSealed) palette.amber else palette.primary,
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
@@ -934,9 +1089,9 @@ private fun OverviewWorkspaceMobile(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No items yet", color = Color.White, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Tap Sync PC QR above to pull your PC vault, or tap + to add encrypted items.", color = palette.muted, fontSize = 12.sp)
+                        Text("No items yet", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Tap Sync PC above to sync via Bluetooth, Wi-Fi, or USB, or tap + to add encrypted items.", color = palette.muted, fontSize = 13.5.sp)
                     }
                 }
             }
@@ -944,7 +1099,7 @@ private fun OverviewWorkspaceMobile(
             val cols = if (isWide) 3 else 2
             val chunked = filteredItems.chunked(cols)
             items(chunked) { rowItems ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     rowItems.forEach { item ->
                         UniformVaultCard(
                             item = item,
@@ -995,16 +1150,16 @@ private fun UniformVaultCard(
 
     Surface(
         color = palette.elevated.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, palette.border),
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Column {
-            // Uniform 96dp Visual Preview Stage
+            // Uniform 108dp Visual Preview Stage
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(96.dp)
+                    .height(108.dp)
                     .background(tint.copy(alpha = 0.11f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -1016,35 +1171,37 @@ private fun UniformVaultCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(34.dp))
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(38.dp))
                 }
                 IconButton(
                     onClick = onStar,
-                    modifier = Modifier.align(Alignment.TopEnd).size(30.dp)
+                    modifier = Modifier.align(Alignment.TopEnd).size(36.dp)
                 ) {
                     Icon(
                         if (item.favorite) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = "Star",
-                        tint = if (item.favorite) palette.amber else Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
+                        tint = if (item.favorite) palette.amber else Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(item.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         item.file?.extension?.uppercase() ?: item.kind.uppercase(),
                         color = palette.muted,
-                        fontSize = 10.sp
+                        fontSize = 11.5.sp,
+                        maxLines = 1
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = palette.muted, modifier = Modifier.size(15.dp))
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = palette.muted, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -1059,9 +1216,10 @@ private fun KpiBox(label: String, value: Int, color: Color, palette: MvPalette, 
         border = BorderStroke(1.dp, palette.border),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(value.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text(label, color = palette.muted, fontSize = 10.sp)
+        Column(modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(value.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
+            Spacer(Modifier.height(2.dp))
+            Text(label, color = palette.muted, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -1097,11 +1255,15 @@ private fun PasswordsWorkspaceMobile(
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Passwords & 2FA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                OutlinedButton(onClick = { showGen = !showGen }, shape = RoundedCornerShape(10.dp)) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Generator", color = Color.White, fontSize = 12.sp)
+                Text("Passwords & 2FA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                OutlinedButton(
+                    onClick = { showGen = !showGen },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.heightIn(min = 42.dp)
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Generator", color = Color.White, fontSize = 13.sp, maxLines = 1)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -1110,7 +1272,7 @@ private fun PasswordsWorkspaceMobile(
                     FilterChip(
                         selected = filter == tab,
                         onClick = { filter = tab },
-                        label = { Text(tab, fontSize = 12.sp) }
+                        label = { Text(tab, fontSize = 13.sp) }
                     )
                 }
             }
@@ -1157,11 +1319,11 @@ private fun PasswordsWorkspaceMobile(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text(pwd.username.ifBlank { pwd.email }, color = palette.muted, fontSize = 12.sp)
+                            Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(pwd.username.ifBlank { pwd.email }, color = palette.muted, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("$label $score%", color = if (score >= 70) palette.primary else palette.amber, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            Text("$label $score%", color = if (score >= 70) palette.primary else palette.amber, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                             IconButton(onClick = { onToggleFavorite(item.id) }) {
                                 Icon(if (item.favorite) Icons.Default.Star else Icons.Default.StarBorder, contentDescription = null, tint = if (item.favorite) palette.amber else palette.muted)
                             }
@@ -1173,15 +1335,19 @@ private fun PasswordsWorkspaceMobile(
                             onClick = { onCopy(pwd.password, "Password") },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Copy Password", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Copy Password", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         if (pwd.username.isNotBlank()) {
-                            OutlinedButton(onClick = { onCopy(pwd.username, "Username") }, shape = RoundedCornerShape(10.dp)) {
-                                Text("User", fontSize = 12.sp, color = Color.White)
+                            OutlinedButton(
+                                onClick = { onCopy(pwd.username, "Username") },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 46.dp)
+                            ) {
+                                Text("User", fontSize = 13.5.sp, color = Color.White, maxLines = 1)
                             }
                         }
                     }
@@ -1229,11 +1395,11 @@ private fun PeopleWorkspaceMobile(
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("People Dossiers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("People Dossiers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf("All", "Family", "Friends", "Work", "VIP")) { g ->
-                    FilterChip(selected = relFilter == g, onClick = { relFilter = g }, label = { Text(g, fontSize = 12.sp) })
+                    FilterChip(selected = relFilter == g, onClick = { relFilter = g }, label = { Text(g, fontSize = 13.sp) })
                 }
             }
         }
@@ -1245,27 +1411,29 @@ private fun PeopleWorkspaceMobile(
                 border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(p.fullName.ifBlank { item.title }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(p.fullName.ifBlank { item.title }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
                     if (p.relationship.isNotBlank() || p.organization.isNotBlank()) {
-                        Text(listOf(p.relationship, p.organization).filter { it.isNotBlank() }.joinToString(" · "), color = palette.sky, fontSize = 12.sp)
+                        Text(listOf(p.relationship, p.organization).filter { it.isNotBlank() }.joinToString(" · "), color = palette.sky, fontSize = 13.5.sp)
                     }
                     p.phones.forEach { ph ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(palette.bg.copy(alpha = 0.65f)).clickable { onCopy(ph, "Phone") }.padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.bg.copy(alpha = 0.65f)).clickable { onCopy(ph, "Phone") }.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(ph, color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = palette.primary, modifier = Modifier.size(15.dp))
+                            Text(ph, color = Color.White, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = palette.primary, modifier = Modifier.size(17.dp))
                         }
                     }
                     p.emails.forEach { em ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(palette.bg.copy(alpha = 0.65f)).clickable { onCopy(em, "Email") }.padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.bg.copy(alpha = 0.65f)).clickable { onCopy(em, "Email") }.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(em, color = Color.White, fontSize = 13.sp)
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = palette.sky, modifier = Modifier.size(15.dp))
+                            Text(em, color = Color.White, fontSize = 14.sp)
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = palette.sky, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
@@ -1282,7 +1450,7 @@ private fun NotesWorkspaceMobile(
 ) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Encrypted Notes & Checklists", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Encrypted Notes & Checklists", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
         }
         items(items, key = { it.id }) { item ->
             val note = item.note!!
@@ -1293,8 +1461,8 @@ private fun NotesWorkspaceMobile(
                 border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
                     lines.forEachIndexed { idx, line ->
                         val unchecked = Regex("^\\s*-\\s*\\[\\s\\]\\s*(.*)$").find(line)
                         val checked = Regex("^\\s*-\\s*\\[[xX]\\]\\s*(.*)$").find(line)
@@ -1310,10 +1478,10 @@ private fun NotesWorkspaceMobile(
                                 }
                             ) {
                                 Checkbox(checked = isDone, onCheckedChange = null)
-                                Text(label, color = if (isDone) palette.muted else Color.White, fontSize = 13.sp)
+                                Text(label, color = if (isDone) palette.muted else Color.White, fontSize = 14.5.sp)
                             }
                         } else if (line.isNotBlank()) {
-                            Text(line, color = palette.text, fontSize = 13.sp)
+                            Text(line, color = palette.text, fontSize = 14.5.sp, lineHeight = 21.sp)
                         }
                     }
                 }
@@ -1335,6 +1503,10 @@ private fun MvDropWorkspaceMobile(
     syncingNow: Boolean,
     onScanQr: () -> Unit,
     onManualAutoSync: (String, Int, String) -> Unit,
+    onUsbAutoSync: (String) -> Unit,
+    onBluetoothAutoSync: (android.bluetooth.BluetoothDevice, String) -> Unit,
+    onExportMvDrop: (String) -> Unit,
+    onPickMvDropImport: () -> Unit,
     onSessionChanged: (MobileDropSession?) -> Unit,
     onPaired: (String, String) -> Unit,
     onPendingDrop: (PendingMobileDrop) -> Unit,
@@ -1345,13 +1517,13 @@ private fun MvDropWorkspaceMobile(
 ) {
     var showManual by remember { mutableStateOf(false) }
     var pcIp by remember { mutableStateOf("") }
-    var pcPort by remember { mutableStateOf("") }
+    var pcPort by remember { mutableStateOf(MvDropEngine.DEFAULT_PORT.toString()) }
     var privateCode by remember { mutableStateOf("") }
-    val bondedBt = remember { dropEngine.listPairedBluetoothDevices() }
-    val scope = rememberCoroutineScope()
+    var btRefreshTick by remember { mutableIntStateOf(0) }
+    val bondedBt = remember(btRefreshTick) { dropEngine.listPairedBluetoothDevices() }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Primary Hero Card: 1-Scan QR Bidirectional Auto-Sync
+        // 1. Primary Hero Card: 1-Scan QR Multi-Transport QuickShare Auto-Sync
         item {
             Surface(
                 color = palette.panel.copy(alpha = 0.95f),
@@ -1361,53 +1533,51 @@ private fun MvDropWorkspaceMobile(
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = palette.primary, modifier = Modifier.size(26.dp))
-                        Spacer(Modifier.width(10.dp))
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = palette.primary, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("1-Scan QR Auto-Sync (PC ↔ Phone)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("ECDH P-256 · Rust AES-256-GCM · Zero Cloud", color = palette.primary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            Text("MV Drop QuickShare", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text("Bluetooth · Wi-Fi · USB · .mvdrop", color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                     Text(
-                        "Open MV Drop on your PC and scan its QR code. Both devices automatically discover the right Wi-Fi IP and sync files, folders, passwords, people, and notes in both directions!",
+                        "Scan your PC QR code once — MV Mobile automatically picks USB, Wi-Fi, or falls back to Native Bluetooth RFCOMM so sync works even without Wi-Fi!",
                         color = palette.muted,
-                        fontSize = 12.sp
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp
                     )
                     Button(
                         enabled = !syncingNow,
                         onClick = onScanQr,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                     ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (syncingNow) "Syncing Encrypted Vaults..." else "Scan PC QR & Auto-Sync", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (syncingNow) "Syncing Encrypted Vaults..." else "Scan PC QR & Auto-Sync",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1
+                        )
                     }
                     if (lastSyncBanner != null) {
                         Surface(
-                            color = palette.bg.copy(alpha = 0.8f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.35f)),
+                            color = palette.bg.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(lastSyncBanner, color = palette.primaryBright, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(10.dp))
+                            Text(
+                                lastSyncBanner,
+                                color = palette.primaryBright,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(12.dp)
+                            )
                         }
-                    }
-                    TextButton(onClick = { showManual = !showManual }) {
-                        Text(if (showManual) "Hide Manual IP Connection" else "Enter PC IP & Code Manually", color = palette.muted, fontSize = 12.sp)
-                    }
-                    if (showManual) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = pcIp, onValueChange = { pcIp = it }, label = { Text("PC Wi-Fi IP") }, singleLine = true, modifier = Modifier.weight(2f))
-                            OutlinedTextField(value = pcPort, onValueChange = { pcPort = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        OutlinedTextField(value = privateCode, onValueChange = { privateCode = it.uppercase() }, label = { Text("Private Code (XXXX-XXXX)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedButton(
-                            enabled = !syncingNow && pcIp.isNotBlank() && pcPort.isNotBlank() && privateCode.isNotBlank(),
-                            onClick = { onManualAutoSync(pcIp.trim(), pcPort.trim().toIntOrNull() ?: 0, privateCode.trim()) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Connect & Two-Way Auto-Sync", color = palette.primaryBright) }
                     }
                 }
             }
@@ -1423,16 +1593,20 @@ private fun MvDropWorkspaceMobile(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Incoming Drop from ${pendingDrop.senderDeviceName}", color = palette.primaryBright, fontWeight = FontWeight.Bold)
-                        Text("Safety Code: ${pendingDrop.safetyCode} · ${pendingDrop.items.size} items", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Incoming Drop from ${pendingDrop.senderDeviceName}", color = palette.primaryBright, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Safety Code: ${pendingDrop.safetyCode} · ${pendingDrop.items.size} items", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 13.5.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
                                 onClick = { onAcceptDrop(pendingDrop) },
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Accept & Encrypt", fontWeight = FontWeight.Bold) }
-                            OutlinedButton(onClick = onDeclineDrop, border = BorderStroke(1.dp, palette.danger)) {
-                                Text("Decline", color = palette.danger)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) { Text("Accept & Encrypt", fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1) }
+                            OutlinedButton(
+                                onClick = onDeclineDrop,
+                                border = BorderStroke(1.dp, palette.danger),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Decline", color = palette.danger, fontSize = 14.sp, maxLines = 1)
                             }
                         }
                     }
@@ -1440,21 +1614,143 @@ private fun MvDropWorkspaceMobile(
             }
         }
 
-        // Phone QuickShare Radar + Bluetooth RFCOMM
+        // 2. Direct Bluetooth QuickShare (Zero Wi-Fi Needed!) + USB Direct Sync
         item {
             Surface(
                 color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Bluetooth, contentDescription = null, tint = palette.sky, modifier = Modifier.size(24.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("Bluetooth & USB QuickShare", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
+                                Text("Works with ZERO Wi-Fi or Firewall", color = palette.sky, fontSize = 12.sp)
+                            }
+                        }
+                        IconButton(onClick = { btRefreshTick++; onToast("Refreshed paired Bluetooth devices") }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Bluetooth", tint = palette.muted)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = privateCode,
+                        onValueChange = { privateCode = it.uppercase() },
+                        label = { Text("PC Private Code (XXXX-XXXX)", fontSize = 13.5.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // 1-Tap USB Cable Direct Sync
+                    OutlinedButton(
+                        enabled = !syncingNow && privateCode.trim().length >= 4,
+                        onClick = { onUsbAutoSync(privateCode.trim()) },
+                        border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Usb, contentDescription = null, tint = palette.amber, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sync via USB Cable (100+ MB/s)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+
+                    if (bondedBt.isEmpty()) {
+                        Text(
+                            "Pair your Windows PC once in Android Bluetooth Settings, then tap Refresh above to see your PC here.",
+                            color = palette.muted,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    } else {
+                        Text("PAIRED BLUETOOTH DEVICES (TAP TO SYNC)", color = palette.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        bondedBt.take(6).forEach { dev ->
+                            Button(
+                                enabled = !syncingNow && privateCode.trim().length >= 4,
+                                onClick = { onBluetoothAutoSync(dev, privateCode.trim()) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.sky.copy(alpha = 0.2f),
+                                    contentColor = Color.White
+                                ),
+                                border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.BluetoothConnected, contentDescription = null, tint = palette.sky, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Bluetooth Sync: ${dev.name ?: dev.address}",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Air-Gapped Encrypted `.mvdrop` File Transfer (Works via Quick Share / USB / Nearby Share!)
+        item {
+            Surface(
+                color = palette.panel.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Bluetooth, contentDescription = null, tint = palette.sky)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Phone Radar & Bluetooth", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Offline .mvdrop Encrypted File", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        "Export your encrypted vault with a Private Code and send via Windows Quick Share or USB, or import a .mvdrop file from PC.",
+                        color = palette.muted,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (privateCode.trim().length < 4) onToast("Enter a Private Code (4+ chars) above first")
+                                else onExportMvDrop(privateCode.trim())
+                            },
+                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Text("Export .mvdrop", color = palette.primaryBright, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
+                        OutlinedButton(
+                            onClick = onPickMvDropImport,
+                            border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Text("Import .mvdrop", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Phone Radar (Receive Mode) + Manual Wi-Fi IP
+        item {
+            Surface(
+                color = palette.panel.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Phone Receive Radar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         if (session == null) {
                             Button(
                                 onClick = {
@@ -1462,11 +1758,16 @@ private fun MvDropWorkspaceMobile(
                                     onSessionChanged(s)
                                     onToast("Phone Radar active")
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
-                            ) { Text("Start", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) { Text("Start", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                         } else {
-                            OutlinedButton(onClick = { dropEngine.stopHostSession(); onSessionChanged(null) }, border = BorderStroke(1.dp, palette.danger)) {
-                                Text("Stop", color = palette.danger, fontSize = 12.sp)
+                            OutlinedButton(
+                                onClick = { dropEngine.stopHostSession(); onSessionChanged(null) },
+                                border = BorderStroke(1.dp, palette.danger),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Stop", color = palette.danger, fontSize = 14.sp)
                             }
                         }
                     }
@@ -1478,28 +1779,25 @@ private fun MvDropWorkspaceMobile(
                             modifier = Modifier.fillMaxWidth().clickable { onCopyCode(session.pairingCode) }
                         ) {
                             Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("PRIVATE CODE", color = palette.muted, fontSize = 10.sp)
-                                Text(session.pairingCode, color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                                Text("${session.localIp}:${session.port} · BT RFCOMM: ${if (session.bluetoothActive) "ON" else "Ready"}", color = palette.sky, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                Text("PRIVATE CODE (TAP TO COPY)", color = palette.muted, fontSize = 11.5.sp)
+                                Text(session.pairingCode, color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 26.sp)
+                                Text("${session.localIp}:${session.port} · BT RFCOMM: ${if (session.bluetoothActive) "ON" else "Ready"}", color = palette.sky, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                             }
                         }
                     }
-                    if (bondedBt.isNotEmpty() && privateCode.isNotBlank()) {
-                        bondedBt.take(4).forEach { dev ->
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        try {
-                                            val (safety, cnt) = dropEngine.pushOverBluetooth(dev, privateCode, manifest, emptySet())
-                                            onToast("Sent $cnt items via Bluetooth · Safety $safety")
-                                        } catch (e: Exception) {
-                                            onToast(e.message ?: "Bluetooth drop failed")
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Beam via Bluetooth to ${dev.name ?: dev.address}", color = Color.White, fontSize = 12.sp) }
+                    TextButton(onClick = { showManual = !showManual }) {
+                        Text(if (showManual) "Hide Manual Wi-Fi IP" else "Enter PC Wi-Fi IP & Port Manually", color = palette.muted, fontSize = 13.5.sp)
+                    }
+                    if (showManual) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = pcIp, onValueChange = { pcIp = it }, label = { Text("PC Wi-Fi IP") }, singleLine = true, modifier = Modifier.weight(2f))
+                            OutlinedTextField(value = pcPort, onValueChange = { pcPort = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
                         }
+                        OutlinedButton(
+                            enabled = !syncingNow && pcIp.isNotBlank() && pcPort.isNotBlank() && privateCode.isNotBlank(),
+                            onClick = { onManualAutoSync(pcIp.trim(), pcPort.trim().toIntOrNull() ?: MvDropEngine.DEFAULT_PORT, privateCode.trim()) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) { Text("Connect & Two-Way Sync", color = palette.primaryBright, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
@@ -1523,23 +1821,28 @@ private fun CreationStudioDialogMobile(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.92f),
         containerColor = palette.panel,
-        title = { Text("Create in Vault", color = Color.White, fontWeight = FontWeight.Bold) },
+        title = { Text("Create in Vault", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("password" to "Password", "person" to "Person", "note" to "Note", "folder" to "Folder", "file" to "Import File")) { (id, lbl) ->
                         FilterChip(
                             selected = kind == id,
                             onClick = { if (id == "file") onImportFile() else kind = id },
-                            label = { Text(lbl, fontSize = 11.sp) }
+                            label = { Text(lbl, fontSize = 13.sp) }
                         )
                     }
                 }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(if (kind == "folder") "Folder Name" else "Title / Name") }, singleLine = true)
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(if (kind == "folder") "Folder Name" else "Title / Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 when (kind) {
                     "password" -> {
-                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Username / Email") }, singleLine = true)
+                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Username / Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(
                             value = f2,
                             onValueChange = { f2 = it },
@@ -1549,20 +1852,21 @@ private fun CreationStudioDialogMobile(
                                     Icon(Icons.Default.Refresh, contentDescription = "Generate", tint = palette.primary)
                                 }
                             },
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(value = f3, onValueChange = { f3 = it }, label = { Text("Optional 2FA Secret") }, singleLine = true)
+                        OutlinedTextField(value = f3, onValueChange = { f3 = it }, label = { Text("Optional 2FA Secret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     "person" -> {
-                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Relationship / Org") }, singleLine = true)
-                        OutlinedTextField(value = f2, onValueChange = { f2 = it }, label = { Text("Phone") }, singleLine = true)
-                        OutlinedTextField(value = f3, onValueChange = { f3 = it }, label = { Text("Email") }, singleLine = true)
+                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Relationship / Org") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = f2, onValueChange = { f2 = it }, label = { Text("Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = f3, onValueChange = { f3 = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     "note" -> {
-                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Content (- [ ] for checklist)") }, minLines = 3)
+                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Content (- [ ] for checklist)") }, minLines = 4, modifier = Modifier.fillMaxWidth())
                     }
                     "folder" -> {
-                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Optional Folder PIN (4+ chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Optional Folder PIN (4+ chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -1613,60 +1917,65 @@ private fun SettingsAndUpdaterDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.92f),
         containerColor = palette.panel,
-        title = { Text("MV Mobile Settings (v${GitHubUpdater.CURRENT_VERSION})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        title = { Text("MV Mobile Settings (v${GitHubUpdater.CURRENT_VERSION})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Matrix Theme", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("Matrix Theme", color = palette.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(MV_THEMES) { th ->
                         FilterChip(
                             selected = activeThemeId == th.id,
                             onClick = { onSelectTheme(th.id) },
-                            label = { Text(th.name, fontSize = 11.sp) }
+                            label = { Text(th.name, fontSize = 13.sp) }
                         )
                     }
                 }
 
                 Column {
-                    Text("Matrix Rain Intensity (${(fxIntensity * 100).toInt()}%)", color = palette.muted, fontSize = 11.sp)
+                    Text("Matrix Rain Intensity (${(fxIntensity * 100).toInt()}%)", color = palette.muted, fontSize = 13.sp)
                     Slider(value = fxIntensity, onValueChange = onFxChange, valueRange = 0f..0.42f)
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Lock When Leaving App", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("Locks immediately when switching apps or locking screen", color = palette.muted, fontSize = 11.sp)
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Auto-Lock When Leaving App", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Locks immediately when switching apps or locking screen", color = palette.muted, fontSize = 12.5.sp)
                     }
                     Switch(checked = autoLockOnLeave, onCheckedChange = onToggleAutoLock)
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Anti-Screenshot Shield", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("Blocks screenshots & AI vision capture (FLAG_SECURE)", color = palette.muted, fontSize = 11.sp)
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Anti-Screenshot Shield", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Blocks screenshots & AI vision capture (FLAG_SECURE)", color = palette.muted, fontSize = 12.5.sp)
                     }
                     Switch(checked = screenShieldEnabled, onCheckedChange = onToggleScreenShield)
                 }
 
                 HorizontalDivider(color = palette.border)
-                Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
 
-                if (err != null) Text(err!!, color = palette.danger, fontSize = 11.sp)
+                if (err != null) Text(err!!, color = palette.danger, fontSize = 13.sp)
                 val info = updateInfo
                 if (info != null) {
                     Text(
                         if (info.updateAvailable) "New release available: v${info.latestVersion}" else "Up to date (v${info.currentVersion})",
                         color = if (info.updateAvailable) palette.primaryBright else Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (info.updateAvailable) {
                         Button(
                             onClick = { onOpenUrl(info.apkDownloadUrl ?: info.releaseUrl) },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Download v${info.latestVersion} APK", fontWeight = FontWeight.Bold) }
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) { Text("Download v${info.latestVersion} APK", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
                     }
                 }
             }

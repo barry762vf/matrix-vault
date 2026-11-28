@@ -8,6 +8,9 @@ files:
   - dist-electron/**/*
   - build/icon.ico
   - package.json
+extraResources:
+  - from: build/mv-bt-bridge.exe
+    to: mv-bt-bridge.exe
 win:
   icon: build/icon.ico
   target:

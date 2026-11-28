@@ -74,11 +74,11 @@ fun EncryptedArtifactViewerOverlay(
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Column {
-                        Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                        Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
                         Text(
                             "${ext.uppercase()} · ${(file.size / 1024).coerceAtLeast(1)} KB · AES-256-GCM RAM",
                             color = palette.primary,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace
                         )
                     }
@@ -326,8 +326,8 @@ private fun TextDocOverlayContent(
             text = text,
             color = palette.text,
             fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            lineHeight = 19.sp
+            fontSize = 14.sp,
+            lineHeight = 22.sp
         )
     }
 }

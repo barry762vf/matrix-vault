@@ -85,6 +85,15 @@ export interface MvElectronApi {
     preferredIp?: string;
   }): Promise<MvDropSessionInfo | null>;
   mvDropEnsureFirewall(): Promise<{ ok: boolean; message: string }>;
+  mvDropStartUsbBridge(): Promise<{ ok: boolean; message: string }>;
+  mvDropExportFile(args: {
+    pairingCode: string;
+    itemIds: string[];
+    folderIds: string[];
+  }): Promise<{ savedPath: string; itemCount: number; folderCount: number; bytes: number } | null>;
+  mvDropImportFile(args: {
+    pairingCode: string;
+  }): Promise<{ importedItems: number; manifest: VaultManifest } | null>;
   mvDropStopSession(): Promise<void>;
   mvDropGetStatus(): Promise<MvDropSessionInfo | null>;
   mvDropListIncoming(): Promise<IncomingDropOffer[]>;
