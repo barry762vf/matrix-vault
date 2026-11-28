@@ -1,0 +1,720 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  powerMonitor,
+  protocol,
+  shell,
+  Tray,
+} from 'electron';
+import { VaultManager } from './vault/vaultManager';
+import { MvDropServer } from './sync/mvDropServer';
+import {
+  compareSemver,
+  MV_CURRENT_VERSION,
+  MV_GITHUB_REPO,
+  normalizeVersionTag,
+  parseSha256Sums,
+  type GitHubUpdateCheckResult,
+} from '../shared/updater';
+import type { ImportTransferMode, VaultManifest } from '../shared/types';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'mv-stream',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let vaultManager: VaultManager;
+let mvDropServer: MvDropServer;
+let activeStreamToken: string | null = null;
+let clipboardTimer: NodeJS.Timeout | null = null;
+let lastCopiedSecret: string | null = null;
+let sleepAutoLockEnabled = true;
+
+function getIconPath(): string {
+  return path.join(__dirname, '..', 'build', 'icon.ico');
+}
+
+function ensureTray(): void {
+  if (tray) return;
+  try {
+    const icon = nativeImage.createFromPath(getIconPath());
+    tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+    tray.setToolTip('MV // MATRIX VAULT (Stealth Mode)');
+    tray.on('click', () => {
+      if (!mainWindow) createWindow();
+      mainWindow?.show();
+      mainWindow?.focus();
+    });
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'Show MV Vault',
+        click: () => {
+          if (!mainWindow) createWindow();
+          mainWindow?.show();
+          mainWindow?.focus();
+        },
+      },
+      {
+        label: 'Lock Vault Immediately',
+        click: () => lockSession('manual'),
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit MV',
+        click: () => {
+          lockSession('quit');
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(menu);
+  } catch {
+    // Tray optional if icon unavailable
+  }
+}
+
+function stealthHideAndLock(): void {
+  lockSession('stealth');
+  ensureTray();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+  }
+}
+
+function normalizeClip(text: string): string {
+  return text.replace(/\r\n/g, '\n');
+}
+
+function writeSensitiveClipboard(text: string): void {
+  clipboard.writeText(text);
+  // Prevent Windows 10/11 Clipboard History (Win+V) and Cloud Sync from recording secrets
+  if (process.platform === 'win32') {
+    const zeroDword = Buffer.alloc(4, 0);
+    for (const fmt of [
+      'ExcludeClipboardContentFromMonitorProcessing',
+      'CanIncludeInClipboardHistory',
+      'CanUploadToCloudClipboard',
+    ]) {
+      try {
+        clipboard.writeBuffer(fmt, zeroDword);
+      } catch {
+        // Ignore if OS rejects custom clipboard format
+      }
+    }
+  }
+}
+
+function clearSensitiveClipboard(force = false): void {
+  if (clipboardTimer) {
+    clearTimeout(clipboardTimer);
+    clipboardTimer = null;
+  }
+  if (force || lastCopiedSecret !== null) {
+    try {
+      const current = clipboard.readText();
+      const shouldClear =
+        force ||
+        lastCopiedSecret === null ||
+        normalizeClip(current) === normalizeClip(lastCopiedSecret);
+      if (shouldClear) {
+        clipboard.writeText('');
+        clipboard.clear();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('mv:clipboard-cleared');
+        }
+      }
+    } catch {
+      // Ignore on shutdown
+    }
+    lastCopiedSecret = null;
+  }
+}
+
+function lockSession(reason: string): void {
+  mvDropServer?.stopSession();
+  vaultManager?.lockVault();
+  activeStreamToken = null;
+  clearSensitiveClipboard(true);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mv:vault-locked', reason);
+  }
+}
+
+function createWindow(): void {
+  const iconCandidate = path.join(__dirname, '..', 'build', 'icon.ico');
+  mainWindow = new BrowserWindow({
+    width: 1420,
+    height: 900,
+    minWidth: 1000,
+    minHeight: 660,
+    show: false,
+    frame: false,
+    backgroundColor: '#060908',
+    title: 'MV',
+    icon: iconCandidate,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('mv:window-maximized', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('mv:window-maximized', false);
+  });
+
+  // Enable Anti-Screenshot & Anti-AI Screen Shield by default
+  mainWindow.setContentProtection(true);
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devUrl && url.startsWith(devUrl)) return;
+    if (url.startsWith('file://')) return;
+    event.preventDefault();
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerMediaStreamProtocol(): void {
+  protocol.handle('mv-stream', async (request) => {
+    try {
+      if (!activeStreamToken || !vaultManager.isUnlocked()) {
+        return new Response('Vault locked', { status: 403 });
+      }
+      const url = new URL(request.url);
+      const token = url.searchParams.get('token');
+      if (!token || token !== activeStreamToken) {
+        return new Response('Invalid stream token', { status: 403 });
+      }
+
+      const blobId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+      if (!blobId || !/^[a-zA-Z0-9-]+$/.test(blobId)) {
+        return new Response('Invalid blob id', { status: 400 });
+      }
+
+      const mime = url.searchParams.get('mime') || 'application/octet-stream';
+      const totalSize = await vaultManager.getBlobPlaintextSize(blobId);
+      const rangeHeader = request.headers.get('range');
+
+      if (rangeHeader && totalSize > 0) {
+        const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+        if (match) {
+          const start = Number.parseInt(match[1], 10);
+          const requestedEnd = match[2]
+            ? Number.parseInt(match[2], 10)
+            : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
+          const end = Math.min(totalSize - 1, requestedEnd);
+
+          if (start >= totalSize || start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${totalSize}` },
+            });
+          }
+
+          const slice = await vaultManager.readBlobRange(blobId, start, end);
+          return new Response(new Uint8Array(slice.data), {
+            status: 206,
+            headers: {
+              'Content-Type': mime,
+              'Content-Length': String(slice.data.length),
+              'Content-Range': `bytes ${slice.start}-${slice.end}/${slice.totalSize}`,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+            },
+          });
+        }
+      }
+
+      const fullData = await vaultManager.readBlobBuffer(blobId);
+      return new Response(new Uint8Array(fullData), {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(fullData.length),
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      });
+    } catch (err) {
+      return new Response(err instanceof Error ? err.message : 'Stream decrypt error', {
+        status: 500,
+      });
+    }
+  });
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('mv:listVaults', () => vaultManager.listKnownVaults());
+
+  ipcMain.handle('mv:getDefaultVaultsDir', async () => {
+    const dir = path.join(app.getPath('userData'), 'vaults');
+    await fs.mkdir(dir, { recursive: true });
+    return dir;
+  });
+
+  ipcMain.handle('mv:pickFolder', async (_evt, title?: string) => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: title || 'Select Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('mv:pickFoldersToImport', async () => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Folder(s) from PC to Encrypt into MV',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('mv:pickFilesToImport', async () => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select File(s) from PC to Encrypt into MV',
+      properties: ['openFile', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('mv:pickBackupFile', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Encrypted .mvbackup Archive',
+      filters: [{ name: 'MV Encrypted Backup', extensions: ['mvbackup', 'zip'] }],
+      properties: ['openFile'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('mv:createVault', async (_evt, args) => {
+    const result = await vaultManager.createVault(
+      args.vaultDir,
+      args.vaultName,
+      args.masterPassword,
+      args.duressPassword
+    );
+    activeStreamToken = crypto.randomBytes(24).toString('hex');
+    return { ...result, streamToken: activeStreamToken };
+  });
+
+  ipcMain.handle('mv:unlockVault', async (_evt, args) => {
+    const result = await vaultManager.unlockVault(args.vaultDir, args.password);
+    activeStreamToken = crypto.randomBytes(24).toString('hex');
+    return { ...result, streamToken: activeStreamToken };
+  });
+
+  ipcMain.handle('mv:lockVault', () => {
+    lockSession('manual');
+  });
+
+  ipcMain.handle('mv:removeKnownVault', (_evt, vaultPath: string) =>
+    vaultManager.removeKnownVault(vaultPath)
+  );
+
+  ipcMain.handle('mv:saveManifest', (_evt, manifest: VaultManifest) =>
+    vaultManager.saveManifest(manifest)
+  );
+
+  ipcMain.handle(
+    'mv:importPaths',
+    async (
+      _evt,
+      args: { paths: string[]; folderId: string | null; mode: ImportTransferMode }
+    ) => {
+      const result = await vaultManager.importPaths(
+        args.paths,
+        args.folderId,
+        args.mode || 'copy'
+      );
+      return { result, manifest: vaultManager.getManifest() };
+    }
+  );
+
+  ipcMain.handle(
+    'mv:returnItemToOriginalPath',
+    async (_evt, args: { itemId: string; removeFromVault: boolean }) => {
+      const result = await vaultManager.returnItemToOriginalPath(
+        args.itemId,
+        Boolean(args.removeFromVault)
+      );
+      return { result, manifest: vaultManager.getManifest() };
+    }
+  );
+
+  ipcMain.handle(
+    'mv:returnTransactionToOriginalPath',
+    async (_evt, args: { transactionId: string; removeFromVault: boolean }) => {
+      const result = await vaultManager.returnTransactionToOriginalPath(
+        args.transactionId,
+        Boolean(args.removeFromVault)
+      );
+      return { result, manifest: vaultManager.getManifest() };
+    }
+  );
+
+  ipcMain.handle('mv:storeBufferBlob', (_evt, bytes: Uint8Array) =>
+    vaultManager.storeRawBufferAsBlob(Buffer.from(bytes))
+  );
+
+  ipcMain.handle('mv:readBlobBytes', async (_evt, blobId: string) => {
+    const buf = await vaultManager.readBlobBuffer(blobId);
+    return new Uint8Array(buf);
+  });
+
+  ipcMain.handle('mv:readBlobText', async (_evt, blobId: string) => {
+    const buf = await vaultManager.readBlobBuffer(blobId);
+    const text = buf.toString('utf8');
+    buf.fill(0);
+    return text;
+  });
+
+  ipcMain.handle('mv:updateFileBlobText', async (_evt, args: { itemId: string; text: string }) => {
+    const item = await vaultManager.updateFileBlobText(args.itemId, args.text);
+    return { item, manifest: vaultManager.getManifest() };
+  });
+
+  ipcMain.handle(
+    'mv:updateFileBlobBytes',
+    async (_evt, args: { itemId: string; bytes: Uint8Array }) => {
+      const item = await vaultManager.updateFileBlobBytes(args.itemId, args.bytes);
+      return { item, manifest: vaultManager.getManifest() };
+    }
+  );
+
+  ipcMain.handle('mv:setScreenShield', (_evt, enabled: boolean) => {
+    const flag = Boolean(enabled);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setContentProtection(flag);
+    }
+    return flag;
+  });
+
+  ipcMain.handle('mv:setSleepAutoLock', (_evt, enabled: boolean) => {
+    sleepAutoLockEnabled = Boolean(enabled);
+  });
+
+  ipcMain.handle('mv:hideToTray', () => {
+    stealthHideAndLock();
+  });
+
+  ipcMain.handle('mv:windowMinimize', () => {
+    mainWindow?.minimize();
+  });
+
+  ipcMain.handle('mv:windowToggleMaximize', () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+      return false;
+    }
+    mainWindow.maximize();
+    return true;
+  });
+
+  ipcMain.handle('mv:windowClose', () => {
+    mainWindow?.close();
+  });
+
+  ipcMain.handle('mv:windowIsMaximized', () => Boolean(mainWindow?.isMaximized()));
+
+  ipcMain.handle('mv:permanentlyDeleteItem', (_evt, itemId: string) =>
+    vaultManager.permanentlyDeleteItem(itemId)
+  );
+
+  ipcMain.handle('mv:exportItemDecrypted', async (_evt, itemId: string) => {
+    if (!mainWindow) return null;
+    const manifest = vaultManager.getManifest();
+    const item = manifest.items.find((i) => i.id === itemId);
+    if (!item || !item.file) throw new Error('File item not found');
+
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Decrypt & Export Copy to Disk',
+      defaultPath: item.file.originalName,
+    });
+    if (res.canceled || !res.filePath) return null;
+    await vaultManager.exportItemDecrypted(itemId, res.filePath);
+    return { savedPath: res.filePath };
+  });
+
+  ipcMain.handle(
+    'mv:changePassword',
+    (_evt, args: { currentPassword: string; newPassword: string }) =>
+      vaultManager.changeCurrentPassword(args.currentPassword, args.newPassword)
+  );
+
+  ipcMain.handle(
+    'mv:configureDuressPassword',
+    (_evt, args: { masterPassword: string; duressPassword: string }) =>
+      vaultManager.configureDuressPassword(args.masterPassword, args.duressPassword)
+  );
+
+  ipcMain.handle('mv:runIntegrityAudit', () => vaultManager.runIntegrityAudit());
+
+  ipcMain.handle('mv:getMemoryTelemetry', () => {
+    const m = process.memoryUsage();
+    return {
+      rssMb: Math.round((m.rss / (1024 * 1024)) * 10) / 10,
+      heapUsedMb: Math.round((m.heapUsed / (1024 * 1024)) * 10) / 10,
+      externalMb: Math.round((m.external / (1024 * 1024)) * 10) / 10,
+    };
+  });
+
+  ipcMain.handle('mv:exportEncryptedBackup', async () => {
+    if (!mainWindow) return null;
+    const manifest = vaultManager.getManifest();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const safeName = manifest.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export 100% Encrypted .mvbackup Archive',
+      defaultPath: `${safeName}-${stamp}.mvbackup`,
+      filters: [{ name: 'MV Encrypted Backup', extensions: ['mvbackup'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const info = await vaultManager.exportEncryptedBackup(res.filePath);
+    return { savedPath: res.filePath, ...info };
+  });
+
+  ipcMain.handle('mv:importEncryptedBackup', async () => {
+    if (!mainWindow) return null;
+    const pick = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select .mvbackup File to Restore',
+      filters: [{ name: 'MV Encrypted Backup', extensions: ['mvbackup', 'zip'] }],
+      properties: ['openFile'],
+    });
+    if (pick.canceled || pick.filePaths.length === 0) return null;
+
+    const dest = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose Folder Where Restored Encrypted Vault Will Live',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (dest.canceled || dest.filePaths.length === 0) return null;
+
+    const backupName = path.basename(pick.filePaths[0], path.extname(pick.filePaths[0]));
+    const targetVaultDir = path.join(dest.filePaths[0], `${backupName}.mvault`);
+    const vaultPath = await vaultManager.importEncryptedBackup(pick.filePaths[0], targetVaultDir);
+    return { vaultPath };
+  });
+
+  ipcMain.handle('mv:copySecret', (_evt, args: { text: string; clearAfterSec: number }) => {
+    writeSensitiveClipboard(args.text);
+    lastCopiedSecret = args.text;
+    if (clipboardTimer) clearTimeout(clipboardTimer);
+    const seconds = Math.max(5, Math.min(300, args.clearAfterSec || 20));
+    clipboardTimer = setTimeout(() => {
+      clearSensitiveClipboard(false);
+    }, seconds * 1000);
+  });
+
+  ipcMain.handle('mv:clearClipboardNow', () => {
+    clearSensitiveClipboard(true);
+  });
+
+  ipcMain.handle('mv:dropStartSession', () => mvDropServer.startSession());
+  ipcMain.handle('mv:dropStopSession', () => mvDropServer.stopSession());
+  ipcMain.handle('mv:dropGetStatus', () => mvDropServer.getStatus());
+  ipcMain.handle('mv:dropListIncoming', () => mvDropServer.listPendingOffers());
+  ipcMain.handle(
+    'mv:dropStageItems',
+    (_evt, args: { itemIds: string[]; folderIds: string[] }) =>
+      mvDropServer.stageItemsForPhonePull(args.itemIds, args.folderIds)
+  );
+  ipcMain.handle(
+    'mv:dropSendDirect',
+    (
+      _evt,
+      args: {
+        host: string;
+        port: number;
+        pairingCode: string;
+        itemIds: string[];
+        folderIds: string[];
+      }
+    ) => mvDropServer.sendItemsDirectlyToPeer(args)
+  );
+  ipcMain.handle(
+    'mv:dropAcceptOffer',
+    async (_evt, args: { offerId: string; targetFolderId: string | null }) => {
+      const res = await mvDropServer.acceptIncomingOffer(args.offerId, args.targetFolderId);
+      return { ...res, manifest: vaultManager.getManifest() };
+    }
+  );
+  ipcMain.handle('mv:dropDeclineOffer', (_evt, offerId: string) =>
+    mvDropServer.declineIncomingOffer(offerId)
+  );
+
+  ipcMain.handle('mv:checkForUpdates', async (): Promise<GitHubUpdateCheckResult> => {
+    const currentVersion = app.getVersion() || MV_CURRENT_VERSION;
+    const apiUrl = `https://api.github.com/repos/${MV_GITHUB_REPO}/releases/latest`;
+    const res = await fetch(apiUrl, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `MV-Vault/${currentVersion}`,
+      },
+    });
+    if (res.status === 404) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        releaseUrl: `https://github.com/${MV_GITHUB_REPO}/releases`,
+        releaseNotes: 'No GitHub Releases published yet.',
+        publishedAt: null,
+        windowsAssetUrl: null,
+        windowsAssetName: null,
+        androidAssetUrl: null,
+        androidAssetName: null,
+        windowsSha256: null,
+        androidSha256: null,
+        checkedAt: new Date().toISOString(),
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub Releases check failed (HTTP ${res.status})`);
+    }
+    const rel = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      body?: string;
+      published_at?: string;
+      assets?: Array<{ name: string; browser_download_url: string }>;
+    };
+    const latestVersion = normalizeVersionTag(rel.tag_name || currentVersion);
+    const assets = rel.assets || [];
+    const winAsset = assets.find((a) => /\.exe$/i.test(a.name)) || null;
+    const apkAsset = assets.find((a) => /\.apk$/i.test(a.name)) || null;
+    const sumsAsset = assets.find((a) => /sha256/i.test(a.name)) || null;
+
+    let sums: Record<string, string> = {};
+    if (sumsAsset) {
+      try {
+        const sRes = await fetch(sumsAsset.browser_download_url, {
+          headers: { 'User-Agent': `MV-Vault/${currentVersion}` },
+        });
+        if (sRes.ok) {
+          sums = parseSha256Sums(await sRes.text());
+        }
+      } catch {
+        // Optional checksum file
+      }
+    }
+
+    return {
+      currentVersion,
+      latestVersion,
+      updateAvailable: compareSemver(latestVersion, currentVersion) > 0,
+      releaseUrl: rel.html_url || `https://github.com/${MV_GITHUB_REPO}/releases`,
+      releaseNotes: rel.body || '',
+      publishedAt: rel.published_at || null,
+      windowsAssetUrl: winAsset?.browser_download_url || null,
+      windowsAssetName: winAsset?.name || null,
+      androidAssetUrl: apkAsset?.browser_download_url || null,
+      androidAssetName: apkAsset?.name || null,
+      windowsSha256: winAsset ? sums[winAsset.name] || null : null,
+      androidSha256: apkAsset ? sums[apkAsset.name] || null : null,
+      checkedAt: new Date().toISOString(),
+    };
+  });
+
+  ipcMain.handle('mv:openExternalUrl', async (_evt, url: string) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        await shell.openExternal(url);
+      }
+    } catch {
+      // Reject non-http(s) protocols
+    }
+  });
+}
+
+app.whenReady().then(() => {
+  const indexFile = path.join(app.getPath('userData'), 'mv-vaults-index.json');
+  vaultManager = new VaultManager(indexFile);
+  mvDropServer = new MvDropServer(vaultManager, (event, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('mv:drop-event', event, payload);
+    }
+  });
+
+  registerMediaStreamProtocol();
+  registerIpcHandlers();
+  createWindow();
+
+  globalShortcut.register('CommandOrControl+Shift+L', () => {
+    lockSession('panic');
+  });
+  globalShortcut.register('CommandOrControl+Shift+H', () => {
+    stealthHideAndLock();
+  });
+
+  // Auto-Lock on Windows Sleep / Screen Lock (Win+L)
+  powerMonitor.on('lock-screen', () => {
+    if (sleepAutoLockEnabled && vaultManager.isUnlocked()) {
+      lockSession('sleep');
+    }
+  });
+  powerMonitor.on('suspend', () => {
+    if (sleepAutoLockEnabled && vaultManager.isUnlocked()) {
+      lockSession('sleep');
+    }
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  lockSession('quit');
+});
+
+app.on('window-all-closed', () => {
+  lockSession('closed');
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

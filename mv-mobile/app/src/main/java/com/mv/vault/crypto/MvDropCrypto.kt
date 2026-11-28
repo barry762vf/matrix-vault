@@ -1,0 +1,171 @@
+package com.mv.vault.crypto
+
+import android.util.Base64
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * MV Drop Protocol v1 — 100% Wire-Compatible with PC Desktop (src/shared/mvDropCrypto.ts)
+ *
+ * - Ephemeral ECDH P-256 (secp256r1) with X.509 SPKI DER Base64 public keys
+ * - One-Time 8-char Private Pairing Code (XXXX-XXXX)
+ * - RFC 5869 HKDF-SHA256(ikm = ECDH_Shared, salt = sessionSalt, info = "MV-DROP-v1:" + cleanCode)
+ * - Mutual HMAC-SHA256 proof ("MV-PAIR-PROOF:$sessionId:$role")
+ * - 6-digit Visual Safety Code (SHA-256("MV-SAFETY:$sessionId:" + sessionKey))
+ * - AES-256-GCM authenticated envelope (AAD = "MV-DROP-ENVELOPE:$sessionId")
+ */
+object MvDropCrypto {
+    private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val rng = SecureRandom()
+
+    fun normalizePairingCode(code: String): String =
+        code.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+
+    fun generatePrivatePairingCode(): String {
+        val bytes = ByteArray(8).also { rng.nextBytes(it) }
+        val raw = buildString(8) {
+            for (b in bytes) append(CODE_ALPHABET[(b.toInt() and 0xFF) % CODE_ALPHABET.length])
+        }
+        return "${raw.substring(0, 4)}-${raw.substring(4, 8)}"
+    }
+
+    fun generateEphemeralKeyPair(): KeyPair {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"), rng)
+        return kpg.generateKeyPair()
+    }
+
+    fun publicKeyToSpkiBase64(kp: KeyPair): String =
+        Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP)
+
+    fun deriveSessionKey(
+        myPrivateKey: PrivateKey,
+        peerPublicSpkiBase64: String,
+        pairingCode: String,
+        sessionSaltBase64: String
+    ): ByteArray {
+        val peerBytes = Base64.decode(peerPublicSpkiBase64, Base64.DEFAULT)
+        val peerPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(peerBytes))
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(myPrivateKey)
+        ka.doPhase(peerPub, true)
+        val sharedSecret = ka.generateSecret()
+
+        val salt = Base64.decode(sessionSaltBase64, Base64.DEFAULT)
+        val cleanCode = normalizePairingCode(pairingCode)
+        val info = "MV-DROP-v1:$cleanCode".toByteArray(Charsets.UTF_8)
+        val derived = hkdfSha256(sharedSecret, salt, info, 32)
+        sharedSecret.fill(0)
+        return derived
+    }
+
+    /** RFC 5869 HKDF-SHA256 */
+    private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, outLen: Int): ByteArray {
+        val effectiveSalt = if (salt.isEmpty()) ByteArray(32) else salt
+        val prk = hmacSha256(effectiveSalt, ikm)
+        val result = ByteArray(outLen)
+        var t = ByteArray(0)
+        var offset = 0
+        var counter: Byte = 1
+        while (offset < outLen) {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(prk, "HmacSHA256"))
+            mac.update(t)
+            mac.update(info)
+            mac.update(counter)
+            t = mac.doFinal()
+            val copyLen = minOf(t.size, outLen - offset)
+            System.arraycopy(t, 0, result, offset, copyLen)
+            offset += copyLen
+            counter++
+        }
+        prk.fill(0)
+        return result
+    }
+
+    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(data)
+    }
+
+    fun computePairProof(sessionKey: ByteArray, sessionId: String, role: String): String {
+        val raw = hmacSha256(sessionKey, "MV-PAIR-PROOF:$sessionId:$role".toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(raw, Base64.NO_WRAP)
+    }
+
+    fun verifyPairProof(
+        sessionKey: ByteArray,
+        sessionId: String,
+        role: String,
+        providedBase64: String
+    ): Boolean {
+        val expected = Base64.decode(computePairProof(sessionKey, sessionId, role), Base64.DEFAULT)
+        val provided = try {
+            Base64.decode(providedBase64, Base64.DEFAULT)
+        } catch (_: Exception) {
+            return false
+        }
+        return MessageDigest.isEqual(expected, provided)
+    }
+
+    fun computeSafetyCode(sessionKey: ByteArray, sessionId: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update("MV-SAFETY:$sessionId:".toByteArray(Charsets.UTF_8))
+        md.update(sessionKey)
+        val digest = md.digest()
+        val unsigned = ByteBuffer.wrap(digest, 0, 4).int.toLong() and 0xFFFFFFFFL
+        val padded = (unsigned % 1_000_000L).toString().padStart(6, '0')
+        return "${padded.substring(0, 3)}-${padded.substring(3, 6)}"
+    }
+
+    fun encryptEnvelope(sessionKey: ByteArray, sessionId: String, bundleJson: String): JSONObject {
+        val nonce = ByteArray(12).also { rng.nextBytes(it) }
+        val aad = "MV-DROP-ENVELOPE:$sessionId".toByteArray(Charsets.UTF_8)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(sessionKey, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(aad)
+        val full = cipher.doFinal(bundleJson.toByteArray(Charsets.UTF_8))
+        val ct = full.copyOfRange(0, full.size - 16)
+        val tag = full.copyOfRange(full.size - 16, full.size)
+        return JSONObject().apply {
+            put("protocol", "MV-DROP-1")
+            put("sessionId", sessionId)
+            put("nonceBase64", Base64.encodeToString(nonce, Base64.NO_WRAP))
+            put("tagBase64", Base64.encodeToString(tag, Base64.NO_WRAP))
+            put("ciphertextBase64", Base64.encodeToString(ct, Base64.NO_WRAP))
+        }
+    }
+
+    fun decryptEnvelope(sessionKey: ByteArray, envelope: JSONObject): String {
+        require(envelope.optString("protocol") == "MV-DROP-1") { "Unsupported MV Drop protocol" }
+        val sessionId = envelope.getString("sessionId")
+        val nonce = Base64.decode(envelope.getString("nonceBase64"), Base64.DEFAULT)
+        val tag = Base64.decode(envelope.getString("tagBase64"), Base64.DEFAULT)
+        val ct = Base64.decode(envelope.getString("ciphertextBase64"), Base64.DEFAULT)
+        val combined = ByteArray(ct.size + tag.size).apply {
+            System.arraycopy(ct, 0, this, 0, ct.size)
+            System.arraycopy(tag, 0, this, ct.size, tag.size)
+        }
+        val aad = "MV-DROP-ENVELOPE:$sessionId".toByteArray(Charsets.UTF_8)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(sessionKey, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(aad)
+        val plain = cipher.doFinal(combined)
+        return String(plain, Charsets.UTF_8)
+    }
+}

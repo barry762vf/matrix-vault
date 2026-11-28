@@ -1,0 +1,106 @@
+import type {
+  ImportResult,
+  ImportTransferMode,
+  IntegrityAuditReport,
+  KnownVaultEntry,
+  ProcessMemoryTelemetry,
+  ReturnToPcResult,
+  UnlockResult,
+  VaultItem,
+  VaultManifest,
+} from './types';
+import type { IncomingDropOffer, MvDropSessionInfo } from '../main/sync/mvDropServer';
+import type { GitHubUpdateCheckResult } from './updater';
+
+export interface MvElectronApi {
+  listVaults(): Promise<KnownVaultEntry[]>;
+  getDefaultVaultsDir(): Promise<string>;
+  pickFolder(title?: string): Promise<string | null>;
+  pickFoldersToImport(): Promise<string[]>;
+  pickFilesToImport(): Promise<string[]>;
+  pickBackupFile(): Promise<string | null>;
+  createVault(args: {
+    vaultDir: string;
+    vaultName: string;
+    masterPassword: string;
+    duressPassword?: string;
+  }): Promise<UnlockResult & { streamToken: string }>;
+  unlockVault(args: {
+    vaultDir: string;
+    password: string;
+  }): Promise<UnlockResult & { streamToken: string }>;
+  lockVault(): Promise<void>;
+  removeKnownVault(vaultPath: string): Promise<void>;
+  saveManifest(manifest: VaultManifest): Promise<VaultManifest>;
+  importPaths(args: {
+    paths: string[];
+    folderId: string | null;
+    mode: ImportTransferMode;
+  }): Promise<{ result: ImportResult; manifest: VaultManifest }>;
+  returnItemToOriginalPath(args: {
+    itemId: string;
+    removeFromVault: boolean;
+  }): Promise<{ result: ReturnToPcResult; manifest: VaultManifest }>;
+  returnTransactionToOriginalPath(args: {
+    transactionId: string;
+    removeFromVault: boolean;
+  }): Promise<{ result: ReturnToPcResult; manifest: VaultManifest }>;
+  storeBufferBlob(bytes: Uint8Array): Promise<{ blobId: string; sha256: string; size: number }>;
+  readBlobBytes(blobId: string): Promise<Uint8Array>;
+  readBlobText(blobId: string): Promise<string>;
+  updateFileBlobText(itemId: string, text: string): Promise<{ item: VaultItem; manifest: VaultManifest }>;
+  updateFileBlobBytes(
+    itemId: string,
+    bytes: Uint8Array
+  ): Promise<{ item: VaultItem; manifest: VaultManifest }>;
+  permanentlyDeleteItem(itemId: string): Promise<VaultManifest>;
+  exportItemDecrypted(itemId: string): Promise<{ savedPath: string } | null>;
+  changePassword(currentPassword: string, newPassword: string): Promise<void>;
+  configureDuressPassword(masterPassword: string, duressPassword: string): Promise<void>;
+  runIntegrityAudit(): Promise<IntegrityAuditReport>;
+  getMemoryTelemetry(): Promise<ProcessMemoryTelemetry>;
+  setScreenShield(enabled: boolean): Promise<boolean>;
+  setSleepAutoLock(enabled: boolean): Promise<void>;
+  hideToTray(): Promise<void>;
+  windowMinimize(): Promise<void>;
+  windowToggleMaximize(): Promise<boolean>;
+  windowClose(): Promise<void>;
+  windowIsMaximized(): Promise<boolean>;
+  onWindowMaximizedChange(callback: (isMax: boolean) => void): () => void;
+  exportEncryptedBackup(): Promise<{ savedPath: string; blobCount: number; bytes: number } | null>;
+  importEncryptedBackup(): Promise<{ vaultPath: string } | null>;
+  copySecret(text: string, clearAfterSec: number): Promise<void>;
+  clearClipboardNow(): Promise<void>;
+  openExternalUrl(url: string): Promise<void>;
+  getPathForFile(file: File): string;
+  onVaultLocked(callback: (reason: string) => void): () => void;
+  onClipboardCleared(callback: () => void): () => void;
+  mvDropStartSession(): Promise<MvDropSessionInfo>;
+  mvDropStopSession(): Promise<void>;
+  mvDropGetStatus(): Promise<MvDropSessionInfo | null>;
+  mvDropListIncoming(): Promise<IncomingDropOffer[]>;
+  mvDropStageItems(args: {
+    itemIds: string[];
+    folderIds: string[];
+  }): Promise<{ itemCount: number; folderCount: number; totalBytes: number }>;
+  mvDropSendDirect(args: {
+    host: string;
+    port: number;
+    pairingCode: string;
+    itemIds: string[];
+    folderIds: string[];
+  }): Promise<{ safetyCode: string; itemCount: number; peerDeviceName: string }>;
+  mvDropAcceptOffer(args: {
+    offerId: string;
+    targetFolderId: string | null;
+  }): Promise<{ importedItems: number; importedFolders: number; manifest: VaultManifest }>;
+  mvDropDeclineOffer(offerId: string): Promise<void>;
+  onMvDropEvent(callback: (event: string, payload?: unknown) => void): () => void;
+  checkForUpdates(): Promise<GitHubUpdateCheckResult>;
+}
+
+declare global {
+  interface Window {
+    mvApi: MvElectronApi;
+  }
+}

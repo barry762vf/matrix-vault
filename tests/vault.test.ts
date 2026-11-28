@@ -1,0 +1,374 @@
+import { describe, expect, it, afterEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { VaultManager, checkSafeToRemovePath } from '../src/main/vault/vaultManager';
+import { generateSecurePassword, generateTotp, scorePasswordStrength } from '../src/shared/totp';
+import { hashFolderPin, verifyFolderPin } from '../src/shared/folderPin';
+import {
+  computePairProof,
+  computeSafetyCode,
+  decryptDropBundle,
+  deriveDropSessionKey,
+  encryptDropBundle,
+  generateEphemeralEcdhKeyPair,
+  generatePrivatePairingCode,
+  verifyPairProof,
+} from '../src/shared/mvDropCrypto';
+import { migrateManifest } from '../src/shared/schema/migrations';
+import { compareSemver, parseSha256Sums } from '../src/shared/updater';
+import { encryptBufferToBlobFile, decryptBlobRange } from '../src/main/crypto/vaultCrypto';
+import crypto from 'node:crypto';
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mv-vault-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
+  it('encrypts vault so zero plaintext filenames, folder names, or secrets appear anywhere on disk', async () => {
+    const root = await makeTempDir();
+    const vaultDir = path.join(root, 'secret.mvault');
+    const indexFile = path.join(root, 'index.json');
+    const manager = new VaultManager(indexFile, 16384);
+
+    const SECRET_FOLDER = 'TOP_SECRET_AGENT_DOSSIERS';
+    const SECRET_FILE_NAME = 'classified_launch_codes.txt';
+    const SECRET_CONTENT = 'SUPER_CONFIDENTIAL_PAYLOAD_9918273645';
+
+    const created = await manager.createVault(vaultDir, 'OMEGA VAULT', 'MasterPass!2026', 'DecoyPass!2026');
+    expect(created.role).toBe('primary');
+    expect(created.hasDuressSlot).toBe(true);
+
+    const sampleFile = path.join(root, SECRET_FILE_NAME);
+    await fs.writeFile(sampleFile, SECRET_CONTENT, 'utf8');
+
+    const manifest = manager.getManifest();
+    manifest.folders.push({
+      id: 'fld-secret',
+      name: SECRET_FOLDER,
+      parentId: null,
+      icon: 'shield',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    manifest.items.push({
+      id: 'itm-pwd-1',
+      kind: 'password',
+      folderId: 'fld-secret',
+      title: 'Swiss Bank Login',
+      tags: ['finance'],
+      favorite: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      password: {
+        service: 'Swiss Bank',
+        username: 'neo_anderson',
+        password: 'UltraSecretBankPassword!@#99',
+        recoveryCodes: ['REC-1111-2222'],
+        customFields: [],
+      },
+    });
+    await manager.saveManifest(manifest);
+
+    // Move + 3-pass shred original file
+    const imported = await manager.importPaths([sampleFile], 'fld-secret', 'move-shred');
+    expect(imported.importedItems).toHaveLength(1);
+    expect(imported.shreddedCount).toBe(1);
+    expect(imported.transactions).toHaveLength(1);
+    expect(imported.transactions[0].action).toBe('MOVE_IN');
+
+    // Original unencrypted file must be gone!
+    await expect(fs.access(sampleFile)).rejects.toThrow();
+
+    // Lock vault and scan EVERY single file on disk inside secret.mvault
+    manager.lockVault();
+    expect(manager.isUnlocked()).toBe(false);
+
+    const scanDir = async (dir: string): Promise<string[]> => {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      const results: string[] = [];
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) results.push(...(await scanDir(full)));
+        else results.push(full);
+      }
+      return results;
+    };
+
+    const allDiskFiles = await scanDir(vaultDir);
+    for (const f of allDiskFiles) {
+      const raw = await fs.readFile(f);
+      const asText = raw.toString('latin1');
+      expect(asText).not.toContain(SECRET_FOLDER);
+      expect(asText).not.toContain(SECRET_FILE_NAME);
+      expect(asText).not.toContain(SECRET_CONTENT);
+      expect(asText).not.toContain('UltraSecretBankPassword');
+      expect(asText).not.toContain('Swiss Bank');
+      expect(asText).not.toContain('OMEGA VAULT');
+    }
+
+    // Wrong password must fail
+    await expect(manager.unlockVault(vaultDir, 'WrongPassword123')).rejects.toThrow(/ACCESS DENIED/);
+
+    // Duress password must unlock an isolated decoy vault with zero primary items
+    const duressRes = await manager.unlockVault(vaultDir, 'DecoyPass!2026');
+    expect(duressRes.role).toBe('duress');
+    expect(duressRes.manifest.items.some((i) => i.title === 'Swiss Bank Login')).toBe(false);
+    expect(duressRes.manifest.folders.some((f) => f.name === SECRET_FOLDER)).toBe(false);
+
+    // Primary password unlocks full real vault and decrypts file accurately in RAM
+    const primaryRes = await manager.unlockVault(vaultDir, 'MasterPass!2026');
+    expect(primaryRes.role).toBe('primary');
+    const fileItem = primaryRes.manifest.items.find((i) => i.kind === 'file')!;
+    const decryptedBuf = await manager.readBlobBuffer(fileItem.file!.blobId);
+    expect(decryptedBuf.toString('utf8')).toBe(SECRET_CONTENT);
+
+    // Integrity audit passes 100%
+    const audit = await manager.runIntegrityAudit();
+    expect(audit.corruptedBlobs).toHaveLength(0);
+    expect(audit.missingBlobs).toHaveLength(0);
+    expect(audit.verifiedBlobs).toBe(audit.totalReferencedBlobs);
+  });
+
+  it('safely moves a folder from PC into MV, logs the transaction, and returns it back to its exact original PC location', async () => {
+    const root = await makeTempDir();
+    const vaultDir = path.join(root, 'intake.mvault');
+    const sourceFolder = path.join(root, 'MyCollegeNotes');
+    await fs.mkdir(path.join(sourceFolder, 'Sub'), { recursive: true });
+    const f1 = path.join(sourceFolder, 'lecture1.txt');
+    const f2 = path.join(sourceFolder, 'Sub', 'sheet.csv');
+    await fs.writeFile(f1, 'Lecture 1 secret notes', 'utf8');
+    await fs.writeFile(f2, 'col1,col2\n1,2\n', 'utf8');
+
+    const manager = new VaultManager(path.join(root, 'idx.json'), 16384);
+    await manager.createVault(vaultDir, 'SAFE MOVE TEST', 'VaultPass#2026');
+
+    // Safe Move entire folder from PC into MV
+    const moved = await manager.importPaths([sourceFolder], null, 'move');
+    expect(moved.importedItems).toHaveLength(2);
+    expect(moved.removedOriginalsCount).toBe(2);
+    expect(moved.transactions).toHaveLength(1);
+    const txId = moved.transactions[0].id;
+
+    // Originals should be cleanly removed after verification
+    await expect(fs.access(f1)).rejects.toThrow();
+    await expect(fs.access(f2)).rejects.toThrow();
+
+    // Now click "Return to PC" from the Transaction Log!
+    const returned = await manager.returnTransactionToOriginalPath(txId, false);
+    expect(returned.restoredCount).toBe(2);
+    expect(returned.errors).toHaveLength(0);
+
+    // Verify exact contents restored at original paths
+    expect(await fs.readFile(f1, 'utf8')).toBe('Lecture 1 secret notes');
+    expect(await fs.readFile(f2, 'utf8')).toBe('col1,col2\n1,2\n');
+  });
+
+  it('blocks dangerous OS/system paths and active vault path from ever being removed', () => {
+    expect(checkSafeToRemovePath('C:\\')).not.toBeNull();
+    expect(checkSafeToRemovePath('C:\\Windows\\System32')).not.toBeNull();
+    expect(checkSafeToRemovePath('C:\\Program Files')).not.toBeNull();
+    expect(checkSafeToRemovePath(os.homedir())).not.toBeNull();
+    expect(
+      checkSafeToRemovePath('C:\\Users\\Test\\Vaults\\my.mvault\\blobs', 'C:\\Users\\Test\\Vaults\\my.mvault')
+    ).not.toBeNull();
+  });
+
+  it('detects tampering on encrypted blob chunks and supports random-access byte ranges', async () => {
+    const root = await makeTempDir();
+    const blobPath = path.join(root, 'chunked.mvb');
+    const mvk = crypto.randomBytes(32);
+    const vaultId = 'vault-test-1';
+    const blobId = 'blob-test-1';
+
+    const payload = Buffer.from('0123456789ABCDEF'.repeat(250));
+    await encryptBufferToBlobFile(payload, blobPath, mvk, vaultId, blobId, 1024);
+
+    const slice = await decryptBlobRange(blobPath, mvk, vaultId, blobId, 900, 2200);
+    expect(slice.data.equals(payload.subarray(900, 2201))).toBe(true);
+    expect(slice.totalSize).toBe(payload.length);
+
+    const tampered = await fs.readFile(blobPath);
+    tampered[120] ^= 0x01;
+    await fs.writeFile(blobPath, tampered);
+
+    await expect(decryptBlobRange(blobPath, mvk, vaultId, blobId, 0, 500)).rejects.toThrow();
+  });
+
+  it('exports and restores portable 100% encrypted .mvbackup archives', async () => {
+    const root = await makeTempDir();
+    const vaultDir = path.join(root, 'orig.mvault');
+    const restoreDir = path.join(root, 'restored.mvault');
+    const backupZip = path.join(root, 'portable.mvbackup');
+    const manager = new VaultManager(path.join(root, 'idx.json'), 16384);
+
+    await manager.createVault(vaultDir, 'SYNC READY', 'SyncMaster#1');
+    const manifest = manager.getManifest();
+    manifest.items.push({
+      id: 'note-1',
+      kind: 'note',
+      folderId: null,
+      title: 'Android Sync Test',
+      tags: ['sync'],
+      favorite: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      note: { format: 'markdown', content: 'Portable encrypted knowledge!' },
+    });
+    await manager.saveManifest(manifest);
+
+    const exported = await manager.exportEncryptedBackup(backupZip);
+    expect(exported.blobCount).toBeGreaterThanOrEqual(1);
+    manager.lockVault();
+
+    await manager.importEncryptedBackup(backupZip, restoreDir);
+    const unlocked = await manager.unlockVault(restoreDir, 'SyncMaster#1');
+    expect(unlocked.manifest.items.find((i) => i.id === 'note-1')?.note?.content).toBe(
+      'Portable encrypted knowledge!'
+    );
+  });
+
+  it('generates RFC 6238 TOTP codes, secure passwords, and migrates manifests safely', () => {
+    const totp = generateTotp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59_000, 30, 6);
+    expect(totp?.code).toBe('287082');
+
+    const pwd = generateSecurePassword({
+      length: 24,
+      uppercase: true,
+      lowercase: true,
+      numbers: true,
+      symbols: true,
+    });
+    expect(pwd).toHaveLength(24);
+    expect(scorePasswordStrength(pwd).score).toBeGreaterThanOrEqual(90);
+    expect(scorePasswordStrength('password').label).toBe('CRITICAL');
+
+    const migrated = migrateManifest({ name: 'Legacy Vault' });
+    expect(migrated.schemaVersion).toBe(3);
+    expect(Array.isArray(migrated.transactions)).toBe(true);
+    expect(Array.isArray(migrated.recentItemIds)).toBe(true);
+    expect(migrated.settings.screenShieldEnabled).toBe(true);
+    expect(migrated.settings.activeThemeId).toBe('phosphor-green');
+  });
+
+  it('supports in-vault binary blob updates (e.g. saving edited Excel sheets encrypted in place)', async () => {
+    const root = await makeTempDir();
+    const vaultDir = path.join(root, 'excel.mvault');
+    const srcCsv = path.join(root, 'budget.csv');
+    await fs.writeFile(srcCsv, 'Item,Cost\nServer,100\n', 'utf8');
+
+    const manager = new VaultManager(path.join(root, 'idx.json'), 16384);
+    await manager.createVault(vaultDir, 'EDIT TEST', 'EditPass!2026');
+    const imp = await manager.importPaths([srcCsv], null, 'copy');
+    const itemId = imp.importedItems[0].id;
+
+    const updatedBytes = new TextEncoder().encode('Item,Cost\nServer,100\nGPU,500\n');
+    const updatedItem = await manager.updateFileBlobBytes(itemId, updatedBytes);
+    expect(updatedItem.file?.size).toBe(updatedBytes.length);
+
+    const decrypted = await manager.readBlobBuffer(updatedItem.file!.blobId);
+    expect(decrypted.toString('utf8')).toBe('Item,Cost\nServer,100\nGPU,500\n');
+
+    const audit = await manager.runIntegrityAudit();
+    expect(audit.corruptedBlobs).toHaveLength(0);
+    expect(audit.verifiedBlobs).toBe(audit.totalReferencedBlobs);
+  });
+
+  it('hashes and verifies per-folder PIN locks with domain-separated SHA-256', async () => {
+    const h1 = await hashFolderPin('fld-secret-1', '7391');
+    const h2 = await hashFolderPin('fld-secret-2', '7391');
+    expect(h1).not.toBe(h2); // Domain-separated by folderId
+    expect(await verifyFolderPin('fld-secret-1', '7391', h1)).toBe(true);
+    expect(await verifyFolderPin('fld-secret-1', '0000', h1)).toBe(false);
+    expect(await verifyFolderPin('fld-secret-2', '7391', h1)).toBe(false);
+  });
+
+  it('establishes mutually authenticated ECDH P-256 + Private Code MV Drop tunnel and rejects wrong codes or tampering', () => {
+    const hostKeys = generateEphemeralEcdhKeyPair();
+    const phoneKeys = generateEphemeralEcdhKeyPair();
+    const pairingCode = generatePrivatePairingCode();
+    const salt = crypto.randomBytes(16).toString('base64');
+    const sessionId = 'drop-session-test-01';
+
+    const hostKey = deriveDropSessionKey(
+      hostKeys.privateKey,
+      phoneKeys.publicKeySpkiBase64,
+      pairingCode,
+      salt
+    );
+    const phoneKey = deriveDropSessionKey(
+      phoneKeys.privateKey,
+      hostKeys.publicKeySpkiBase64,
+      pairingCode,
+      salt
+    );
+    const wrongCodeKey = deriveDropSessionKey(
+      phoneKeys.privateKey,
+      hostKeys.publicKeySpkiBase64,
+      'WRONG-9999',
+      salt
+    );
+
+    expect(hostKey.equals(phoneKey)).toBe(true);
+    expect(hostKey.equals(wrongCodeKey)).toBe(false);
+    expect(computeSafetyCode(hostKey, sessionId)).toBe(computeSafetyCode(phoneKey, sessionId));
+
+    const phoneProof = computePairProof(phoneKey, sessionId, 'client');
+    expect(verifyPairProof(hostKey, sessionId, 'client', phoneProof)).toBe(true);
+    expect(verifyPairProof(wrongCodeKey, sessionId, 'client', phoneProof)).toBe(false);
+
+    const envelope = encryptDropBundle(phoneKey, sessionId, {
+      protocol: 'MV-DROP-1',
+      senderDeviceName: 'Pixel-MV',
+      sentAt: new Date().toISOString(),
+      folders: [],
+      items: [
+        {
+          id: 'itm-sync-1',
+          kind: 'password',
+          folderId: null,
+          title: 'Phone Synced Login',
+          tags: ['mobile'],
+          favorite: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          password: {
+            service: 'Proton',
+            username: 'neo',
+            password: 'EncryptedOverMvDrop!2026',
+            recoveryCodes: [],
+            customFields: [],
+          },
+        },
+      ],
+      blobs: {},
+    });
+
+    const decrypted = decryptDropBundle(hostKey, envelope);
+    expect(decrypted.items[0].password?.password).toBe('EncryptedOverMvDrop!2026');
+    expect(() => decryptDropBundle(wrongCodeKey, envelope)).toThrow();
+  });
+
+  it('compares GitHub Release semver tags and parses SHA256SUMS accurately', () => {
+    expect(compareSemver('v1.1.0', '1.0.0')).toBe(1);
+    expect(compareSemver('v1.0.0', '1.0.0')).toBe(0);
+    expect(compareSemver('v1.0.0', '1.2.0')).toBe(-1);
+
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const parsed = parseSha256Sums(`${hashA}  MV-Setup-1.1.0.exe\n${hashB} *MV-Mobile-1.1.0.apk\n`);
+    expect(parsed['MV-Setup-1.1.0.exe']).toBe(hashA);
+    expect(parsed['MV-Mobile-1.1.0.apk']).toBe(hashB);
+  });
+});

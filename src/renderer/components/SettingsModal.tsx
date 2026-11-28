@@ -1,0 +1,901 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeftRight,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  EyeOff,
+  KeyRound,
+  Keyboard,
+  Palette,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type {
+  IntegrityAuditReport,
+  MatrixGlyphSet,
+  ProcessMemoryTelemetry,
+  ThemeConfig,
+  VaultItem,
+  VaultRole,
+  VaultSettings,
+  VaultTransaction,
+} from '../../shared/types';
+import { MV_CURRENT_VERSION, MV_GITHUB_REPO, type GitHubUpdateCheckResult } from '../../shared/updater';
+import { BUILTIN_THEMES } from '../registries/themeRegistry';
+import { formatBytes } from '../registries/viewerRegistry';
+import { retroSfx } from '../audio/retroSfx';
+
+export type SettingsTabId = 'appearance' | 'privacy' | 'vault' | 'transfers' | 'shortcuts';
+
+interface SettingsModalProps {
+  initialTab?: SettingsTabId;
+  vaultPath: string;
+  role: VaultRole;
+  hasDuressSlot: boolean;
+  settings: VaultSettings;
+  customThemes: ThemeConfig[];
+  transactions: VaultTransaction[];
+  items: VaultItem[];
+  onUpdateSettings: (partial: Partial<VaultSettings>) => void;
+  onSaveCustomTheme: (theme: ThemeConfig) => void;
+  onDeleteCustomTheme: (themeId: string) => void;
+  onDuressConfigured: () => void;
+  onReturnTransaction: (transactionId: string, removeFromVault: boolean) => Promise<void>;
+  onClose: () => void;
+}
+
+const ToggleRow: React.FC<{
+  title: string;
+  description?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}> = ({ title, description, checked, onChange }) => (
+  <div className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
+    <div>
+      <div className="text-sm font-medium text-white">{title}</div>
+      {description && <div className="text-xs text-[var(--mv-text-muted)] mt-0.5">{description}</div>}
+    </div>
+    <button
+      type="button"
+      className="mv-switch"
+      data-checked={checked}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="mv-switch-thumb" />
+    </button>
+  </div>
+);
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  initialTab = 'appearance',
+  vaultPath,
+  role,
+  hasDuressSlot,
+  settings,
+  customThemes,
+  transactions,
+  items,
+  onUpdateSettings,
+  onSaveCustomTheme,
+  onDeleteCustomTheme,
+  onDuressConfigured,
+  onReturnTransaction,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<SettingsTabId>(initialTab);
+  const [memStats, setMemStats] = useState<ProcessMemoryTelemetry | null>(null);
+  const [auditReport, setAuditReport] = useState<IntegrityAuditReport | null>(null);
+  const [auditing, setAuditing] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<GitHubUpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [busyTxId, setBusyTxId] = useState<string | null>(null);
+  const [showThemeCreator, setShowThemeCreator] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [curPwd, setCurPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [newPwd2, setNewPwd2] = useState('');
+  const [verifyMaster, setVerifyMaster] = useState('');
+  const [newDuress, setNewDuress] = useState('');
+
+  const [draft, setDraft] = useState<ThemeConfig>({
+    id: `custom-${Date.now()}`,
+    name: 'Custom Matrix',
+    description: 'User custom palette',
+    bg: '#060a0c',
+    bgPanel: '#0b1216',
+    bgElevated: '#121e24',
+    primary: '#00f5a0',
+    primaryBright: '#99ffd9',
+    primaryDim: '#0f664a',
+    accent: '#00d9f5',
+    danger: '#f43f5e',
+    warning: '#f59e0b',
+    border: '#1c333b',
+    text: '#eef6f8',
+    textMuted: '#7f99a3',
+    rainColor: '#00f5a0',
+    rainHead: '#e6fff7',
+    glyphSet: 'katakana',
+    glowStrength: 65,
+  });
+
+  useEffect(() => {
+    window.mvApi.getMemoryTelemetry().then(setMemStats).catch(() => {});
+  }, []);
+
+  const allThemes = [...BUILTIN_THEMES, ...customThemes];
+  const existingItemIds = new Set(items.filter((i) => !i.deletedAt).map((i) => i.id));
+
+  const runAudit = async () => {
+    setAuditing(true);
+    setNotice(null);
+    try {
+      const report = await window.mvApi.runIntegrityAudit();
+      setAuditReport(report);
+      retroSfx.success();
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Verification failed' });
+    } finally {
+      setAuditing(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    if (newPwd !== newPwd2) {
+      setNotice({ type: 'err', text: 'New passwords do not match.' });
+      return;
+    }
+    try {
+      await window.mvApi.changePassword(curPwd, newPwd);
+      setCurPwd('');
+      setNewPwd('');
+      setNewPwd2('');
+      retroSfx.success();
+      setNotice({ type: 'ok', text: 'Password updated successfully.' });
+    } catch (err) {
+      retroSfx.error();
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Update failed' });
+    }
+  };
+
+  const handleSetDuress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    try {
+      await window.mvApi.configureDuressPassword(verifyMaster, newDuress);
+      setVerifyMaster('');
+      setNewDuress('');
+      onDuressConfigured();
+      retroSfx.success();
+      setNotice({ type: 'ok', text: 'Decoy password saved.' });
+    } catch (err) {
+      retroSfx.error();
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Setup failed' });
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setNotice(null);
+    try {
+      const res = await window.mvApi.exportEncryptedBackup();
+      if (res) {
+        retroSfx.success();
+        setNotice({
+          type: 'ok',
+          text: `Backup saved (${res.blobCount} files, ${formatBytes(res.bytes)})`,
+        });
+      }
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Backup failed' });
+    }
+  };
+
+  const navItems: Array<{ id: SettingsTabId; label: string; icon: React.ReactNode; count?: number }> = [
+    { id: 'appearance', label: 'Appearance', icon: <Palette size={15} /> },
+    { id: 'privacy', label: 'Privacy & Lock', icon: <ShieldCheck size={15} /> },
+    { id: 'vault', label: 'Vault & Keys', icon: <KeyRound size={15} /> },
+    { id: 'transfers', label: 'Transfers', icon: <ArrowLeftRight size={15} />, count: transactions.length },
+    { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={15} /> },
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="mv-glass w-full max-w-4xl h-[82vh] flex overflow-hidden mv-fade-in"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Left Navigation */}
+        <aside className="w-56 shrink-0 border-r border-[var(--mv-border)] bg-black/25 p-3.5 flex flex-col justify-between">
+          <div className="space-y-1">
+            <div className="px-3 py-2 mb-1 mv-font-display text-sm font-bold text-white">
+              Settings
+            </div>
+            {navItems.map((n) => (
+              <button
+                key={n.id}
+                onClick={() => {
+                  retroSfx.click();
+                  setTab(n.id);
+                  setNotice(null);
+                }}
+                className={`w-full px-3 py-2 rounded-lg text-left text-[13px] font-medium flex items-center justify-between transition-all ${
+                  tab === n.id
+                    ? 'bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] text-[var(--mv-primary-bright)]'
+                    : 'text-[var(--mv-text-muted)] hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {n.icon}
+                  {n.label}
+                </span>
+                {typeof n.count === 'number' && n.count > 0 && (
+                  <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-white/10">{n.count}</span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div className="px-3 pt-3 border-t border-[var(--mv-border)] text-[11px] text-[var(--mv-text-muted)] space-y-1">
+            <div className="font-medium text-white/80">MV Vault v1.0.0</div>
+            {memStats && <div>Backend RAM: {memStats.rssMb} MB</div>}
+          </div>
+        </aside>
+
+        {/* Right Content */}
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <div className="px-6 py-4 border-b border-[var(--mv-border)] flex items-center justify-between shrink-0">
+            <h2 className="mv-font-display text-base font-bold text-white m-0">
+              {navItems.find((n) => n.id === tab)?.label}
+            </h2>
+            <button className="mv-btn mv-btn-ghost p-1.5" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
+
+          {notice && (
+            <div
+              className={`mx-6 mt-4 px-4 py-2.5 rounded-lg border text-xs ${
+                notice.type === 'ok'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              {notice.text}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-auto p-6 space-y-6">
+            {/* APPEARANCE */}
+            {tab === 'appearance' && (
+              <>
+                <section className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-sm font-semibold text-white">Theme</div>
+                      <div className="text-xs text-[var(--mv-text-muted)]">
+                        Choose a Matrix obsidian palette and rain glyph style.
+                      </div>
+                    </div>
+                    <button className="mv-btn" onClick={() => setShowThemeCreator((v) => !v)}>
+                      {showThemeCreator ? 'Close Creator' : '+ Custom Theme'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {allThemes.map((t) => {
+                      const active = settings.activeThemeId === t.id;
+                      return (
+                        <div
+                          key={t.id}
+                          onClick={() => {
+                            retroSfx.click();
+                            onUpdateSettings({ activeThemeId: t.id });
+                          }}
+                          className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                            active
+                              ? 'border-white ring-1 ring-white/40'
+                              : 'border-[var(--mv-border)] hover:border-white/30'
+                          }`}
+                          style={{ backgroundColor: t.bgElevated }}
+                        >
+                          <div className="flex items-center gap-1.5 mb-3">
+                            <span
+                              className="w-4 h-4 rounded-full"
+                              style={{ background: t.primary }}
+                            />
+                            <span
+                              className="w-4 h-4 rounded-full"
+                              style={{ background: t.accent }}
+                            />
+                          </div>
+                          <div className="text-xs font-semibold text-white truncate">{t.name}</div>
+                          <div className="text-[11px] text-[var(--mv-text-muted)] capitalize mt-0.5">
+                            {t.glyphSet}
+                          </div>
+                          {!t.builtin && (
+                            <button
+                              className="mt-2 text-[11px] text-rose-400 hover:underline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteCustomTheme(t.id);
+                              }}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {showThemeCreator && (
+                    <div className="p-4 rounded-xl border border-[var(--mv-border)] bg-black/30 space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="text-[var(--mv-text-muted)]">Name</span>
+                          <input
+                            className="mv-input"
+                            value={draft.name}
+                            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="text-[var(--mv-text-muted)]">Rain Glyphs</span>
+                          <select
+                            className="mv-input"
+                            value={draft.glyphSet}
+                            onChange={(e) =>
+                              setDraft({ ...draft, glyphSet: e.target.value as MatrixGlyphSet })
+                            }
+                          >
+                            <option value="katakana">Katakana</option>
+                            <option value="hex">Hexadecimal</option>
+                            <option value="binary">Binary</option>
+                            <option value="blocks">Pixel Blocks</option>
+                            <option value="cipher">Cipher</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-4 gap-3">
+                        {(
+                          [
+                            ['bg', 'Background'],
+                            ['bgPanel', 'Surface'],
+                            ['primary', 'Accent'],
+                            ['rainColor', 'Rain'],
+                          ] as Array<[keyof ThemeConfig, string]>
+                        ).map(([k, label]) => (
+                          <label key={k} className="flex flex-col gap-1 text-xs">
+                            <span className="text-[var(--mv-text-muted)]">{label}</span>
+                            <input
+                              type="color"
+                              value={String(draft[k])}
+                              onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
+                              className="w-full h-9 rounded-lg bg-black border border-[var(--mv-border)] cursor-pointer"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                      <button
+                        className="mv-btn mv-btn-primary"
+                        onClick={() => {
+                          const clean: ThemeConfig = {
+                            ...draft,
+                            id: `custom-${crypto.randomUUID().slice(0, 8)}`,
+                            builtin: false,
+                          };
+                          onSaveCustomTheme(clean);
+                          onUpdateSettings({ activeThemeId: clean.id });
+                          setShowThemeCreator(false);
+                          retroSfx.success();
+                          setNotice({ type: 'ok', text: `Saved theme "${clean.name}"` });
+                        }}
+                      >
+                        Save &amp; Apply Theme
+                      </button>
+                    </div>
+                  )}
+                </section>
+
+                <section className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-4">
+                  <div className="text-sm font-semibold text-white">Matrix Motion &amp; Glow</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+                    <label className="flex flex-col gap-2 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-[var(--mv-text-muted)]">Rain &amp; Glow</span>
+                        <span className="font-mono">{settings.fxIntensity}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        className="mv-slider"
+                        value={settings.fxIntensity}
+                        onChange={(e) => onUpdateSettings({ fxIntensity: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-2 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-[var(--mv-text-muted)]">Rain Speed</span>
+                        <span className="font-mono">{settings.rainSpeed}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={10}
+                        className="mv-slider"
+                        value={settings.rainSpeed}
+                        onChange={(e) => onUpdateSettings({ rainSpeed: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-2 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-[var(--mv-text-muted)]">Rain Density</span>
+                        <span className="font-mono">{settings.rainDensity}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={10}
+                        className="mv-slider"
+                        value={settings.rainDensity}
+                        onChange={(e) => onUpdateSettings({ rainDensity: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="rounded-xl border border-[var(--mv-border)] bg-black/25 px-4 py-2 divide-y divide-[var(--mv-border)]">
+                  <ToggleRow
+                    title="Subtle CRT Scanlines"
+                    description="Adds a very faint Matrix monitor texture over the app."
+                    checked={settings.scanlinesEnabled}
+                    onChange={(v) => onUpdateSettings({ scanlinesEnabled: v })}
+                  />
+                  <ToggleRow
+                    title="Modern Sans Reading Font"
+                    description="Use crisp Inter for notes and documents (turn off for monospace)."
+                    checked={settings.readableBodyFont}
+                    onChange={(v) => onUpdateSettings({ readableBodyFont: v })}
+                  />
+                  <ToggleRow
+                    title="UI Sound Effects"
+                    description="Subtle retro clicks, page flips, and unlock chimes."
+                    checked={settings.soundEnabled}
+                    onChange={(v) => {
+                      retroSfx.enabled = v;
+                      onUpdateSettings({ soundEnabled: v });
+                      if (v) retroSfx.click();
+                    }}
+                  />
+                </section>
+              </>
+            )}
+
+            {/* PRIVACY & LOCK */}
+            {tab === 'privacy' && (
+              <div className="space-y-5">
+                <section className="rounded-xl border border-[var(--mv-border)] bg-black/25 px-4 py-2 divide-y divide-[var(--mv-border)]">
+                  <ToggleRow
+                    title="Anti-Screenshot & AI Screen Shield"
+                    description="Screen recorders, screenshots, and AI vision tools capture only a solid black box."
+                    checked={settings.screenShieldEnabled}
+                    onChange={(next) => {
+                      window.mvApi.setScreenShield(next);
+                      onUpdateSettings({ screenShieldEnabled: next });
+                    }}
+                  />
+                  <ToggleRow
+                    title="Auto-Lock on Sleep or Win+L"
+                    description="Clears keys from RAM automatically when Windows locks or sleeps."
+                    checked={settings.lockOnSleepEnabled}
+                    onChange={(next) => {
+                      window.mvApi.setSleepAutoLock(next);
+                      onUpdateSettings({ lockOnSleepEnabled: next });
+                    }}
+                  />
+                </section>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-[var(--mv-border)] bg-black/25 p-4">
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span className="font-medium text-white">Idle Auto-Lock</span>
+                    <select
+                      className="mv-input"
+                      value={settings.autoLockMinutes}
+                      onChange={(e) =>
+                        onUpdateSettings({ autoLockMinutes: Number(e.target.value) })
+                      }
+                    >
+                      <option value={1}>After 1 minute</option>
+                      <option value={5}>After 5 minutes</option>
+                      <option value={15}>After 15 minutes</option>
+                      <option value={30}>After 30 minutes</option>
+                      <option value={0}>Never</option>
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1.5 text-xs">
+                    <span className="font-medium text-white">Auto-Clear Copied Passwords</span>
+                    <select
+                      className="mv-input"
+                      value={settings.clipboardClearSeconds}
+                      onChange={(e) =>
+                        onUpdateSettings({ clipboardClearSeconds: Number(e.target.value) })
+                      }
+                    >
+                      <option value={10}>After 10 seconds</option>
+                      <option value={20}>After 20 seconds</option>
+                      <option value={45}>After 45 seconds</option>
+                      <option value={90}>After 90 seconds</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-medium text-white">Stealth System Tray</div>
+                    <div className="text-xs text-[var(--mv-text-muted)] mt-0.5">
+                      Press <strong>Ctrl+Shift+H</strong> anytime to lock and hide MV silently.
+                    </div>
+                  </div>
+                  <button className="mv-btn" onClick={() => window.mvApi.hideToTray()}>
+                    <EyeOff size={14} /> Hide to Tray
+                  </button>
+                </div>
+
+                {/* OPEN-SOURCE GITHUB RELEASES UPDATER */}
+                <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-white">
+                        Updates &amp; Open Source (v{MV_CURRENT_VERSION})
+                      </div>
+                      <div className="text-xs text-[var(--mv-text-muted)] mt-0.5">
+                        Zero silent phone-home. Checks{' '}
+                        <button
+                          type="button"
+                          className="text-[var(--mv-primary)] hover:underline font-mono"
+                          onClick={() =>
+                            window.mvApi.openExternalUrl(`https://github.com/${MV_GITHUB_REPO}`)
+                          }
+                        >
+                          github.com/{MV_GITHUB_REPO}
+                        </button>{' '}
+                        only when requested.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
+                      disabled={checkingUpdates}
+                      onClick={async () => {
+                        setCheckingUpdates(true);
+                        setNotice(null);
+                        try {
+                          const res = await window.mvApi.checkForUpdates();
+                          setUpdateCheck(res);
+                          retroSfx.success();
+                        } catch (err) {
+                          retroSfx.error();
+                          setNotice({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Update check failed',
+                          });
+                        } finally {
+                          setCheckingUpdates(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} className={checkingUpdates ? 'animate-spin' : ''} />
+                      {checkingUpdates ? 'Checking...' : 'Check for Updates'}
+                    </button>
+                  </div>
+
+                  <div className="border-t border-[var(--mv-border)] pt-2">
+                    <ToggleRow
+                      title="Opt-in: Check GitHub Releases on Unlock"
+                      description="Off by default for maximum offline privacy. Only reads the public release tag."
+                      checked={Boolean(settings.autoCheckUpdates)}
+                      onChange={(next) => onUpdateSettings({ autoCheckUpdates: next })}
+                    />
+                  </div>
+
+                  {updateCheck && (
+                    <div className="rounded-lg border border-[var(--mv-border)] bg-black/40 p-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={
+                            updateCheck.updateAvailable
+                              ? 'text-emerald-300 font-semibold'
+                              : 'text-white font-medium'
+                          }
+                        >
+                          {updateCheck.updateAvailable
+                            ? `Update available: v${updateCheck.latestVersion}`
+                            : `You are up to date (v${updateCheck.currentVersion})`}
+                        </span>
+                        <button
+                          type="button"
+                          className="mv-btn py-1 px-2 text-[11px]"
+                          onClick={() => window.mvApi.openExternalUrl(updateCheck.releaseUrl)}
+                        >
+                          <ExternalLink size={11} /> Release Page
+                        </button>
+                      </div>
+                      {updateCheck.windowsSha256 && (
+                        <div className="font-mono text-[10px] text-[var(--mv-text-muted)] break-all">
+                          SHA-256: {updateCheck.windowsSha256}
+                        </div>
+                      )}
+                      {updateCheck.updateAvailable && updateCheck.windowsAssetUrl && (
+                        <button
+                          type="button"
+                          className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
+                          onClick={() =>
+                            window.mvApi.openExternalUrl(updateCheck.windowsAssetUrl!)
+                          }
+                        >
+                          <Download size={13} /> Download {updateCheck.windowsAssetName || 'Installer'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* VAULT & KEYS */}
+            {tab === 'vault' && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">Integrity Check</span>
+                    <button
+                      className="mv-btn mv-btn-primary"
+                      onClick={runAudit}
+                      disabled={auditing}
+                    >
+                      <CheckCircle2 size={14} />
+                      {auditing ? 'Checking...' : 'Verify All Files'}
+                    </button>
+                  </div>
+                  <div className="text-xs text-[var(--mv-text-muted)] break-all font-mono">
+                    {vaultPath}
+                  </div>
+                  {auditReport && (
+                    <div className="pt-3 mt-2 border-t border-[var(--mv-border)] space-y-1.5 text-xs">
+                      <div className="flex gap-4">
+                        <span className="text-emerald-400 font-medium">
+                          {auditReport.verifiedBlobs} / {auditReport.totalReferencedBlobs} files verified
+                        </span>
+                        <span className="text-[var(--mv-text-muted)]">
+                          Corrupted: {auditReport.corruptedBlobs.length + auditReport.missingBlobs.length}
+                        </span>
+                      </div>
+                      {auditReport.passwordFindings.length > 0 && (
+                        <div className="text-amber-300">
+                          Weak passwords: {auditReport.passwordFindings.map((f) => f.title).join(', ')}
+                        </div>
+                      )}
+                      {auditReport.reusedPasswordGroups.length > 0 && (
+                        <div className="text-rose-300">
+                          Reused passwords found in {auditReport.reusedPasswordGroups.length} group(s).
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Encrypted Backup</div>
+                    <div className="text-xs text-[var(--mv-text-muted)] mt-0.5">
+                      Save a single encrypted <code>.mvbackup</code> archive for USB or Android sync.
+                    </div>
+                  </div>
+                  <button className="mv-btn" onClick={handleExportBackup}>
+                    <Download size={14} /> Export Backup
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={handleChangePassword}
+                  className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-3"
+                >
+                  <div className="text-sm font-semibold text-white">Change Master Password</div>
+                  <input
+                    type="password"
+                    className="mv-input w-full"
+                    placeholder="Current password"
+                    value={curPwd}
+                    onChange={(e) => setCurPwd(e.target.value)}
+                    required
+                  />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="password"
+                      className="mv-input"
+                      placeholder="New password"
+                      value={newPwd}
+                      onChange={(e) => setNewPwd(e.target.value)}
+                      required
+                    />
+                    <input
+                      type="password"
+                      className="mv-input"
+                      placeholder="Confirm new password"
+                      value={newPwd2}
+                      onChange={(e) => setNewPwd2(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <button type="submit" className="mv-btn">
+                    Update Password
+                  </button>
+                </form>
+
+                {role === 'primary' && (
+                  <form
+                    onSubmit={handleSetDuress}
+                    className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-semibold text-white">Decoy Password</span>
+                      <span className="text-xs text-[var(--mv-text-muted)]">
+                        {hasDuressSlot ? 'Configured' : 'Not set'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[var(--mv-text-muted)]">
+                      Unlocks a separate harmless vault if you are ever pressured to open MV.
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        className="mv-input"
+                        placeholder="Master password"
+                        value={verifyMaster}
+                        onChange={(e) => setVerifyMaster(e.target.value)}
+                        required
+                      />
+                      <input
+                        type="password"
+                        className="mv-input"
+                        placeholder="Decoy password"
+                        value={newDuress}
+                        onChange={(e) => setNewDuress(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <button type="submit" className="mv-btn">
+                      {hasDuressSlot ? 'Update Decoy Password' : 'Enable Decoy Password'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {/* TRANSFERS */}
+            {tab === 'transfers' && (
+              <div className="space-y-3">
+                <p className="text-xs text-[var(--mv-text-muted)] m-0">
+                  Every file or folder moved from your PC is recorded below so you can restore it to
+                  its original Windows folder anytime.
+                </p>
+
+                {transactions.length === 0 ? (
+                  <div className="py-12 text-center rounded-xl border border-dashed border-[var(--mv-border)] text-xs text-[var(--mv-text-muted)]">
+                    No transfers logged yet.
+                  </div>
+                ) : (
+                  transactions.map((tx) => {
+                    const available = tx.itemIds.some((id) => existingItemIds.has(id));
+                    const canReturn =
+                      (tx.action === 'MOVE_IN' || tx.action === 'COPY_IN') && available;
+                    const busy = busyTxId === tx.id;
+                    return (
+                      <div
+                        key={tx.id}
+                        className="p-4 rounded-xl border border-[var(--mv-border)] bg-black/25 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-semibold text-sm text-white truncate">
+                            {tx.title}{' '}
+                            <span className="font-normal text-xs text-[var(--mv-text-muted)]">
+                              ({tx.totalFiles} file{tx.totalFiles === 1 ? '' : 's'} ·{' '}
+                              {formatBytes(tx.totalBytes)})
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-[var(--mv-text-muted)] shrink-0">
+                            {new Date(tx.timestamp).toLocaleString()}
+                          </span>
+                        </div>
+                        {tx.sourcePath && (
+                          <div className="text-xs font-mono text-[var(--mv-text-muted)] break-all">
+                            {tx.sourcePath}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <span className="text-xs text-[var(--mv-text-muted)]">
+                            {tx.action.replace(/_/g, ' ')} {tx.verified ? '· Verified' : ''}
+                          </span>
+                          {canReturn && (
+                            <div className="flex gap-2">
+                              <button
+                                className="mv-btn py-1 px-2.5 text-xs"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusyTxId(tx.id);
+                                  try {
+                                    await onReturnTransaction(tx.id, false);
+                                  } finally {
+                                    setBusyTxId(null);
+                                  }
+                                }}
+                              >
+                                <RotateCcw size={13} />
+                                {busy ? 'Restoring...' : 'Return to PC'}
+                              </button>
+                              <button
+                                className="mv-btn mv-btn-primary py-1 px-2.5 text-xs"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusyTxId(tx.id);
+                                  try {
+                                    await onReturnTransaction(tx.id, true);
+                                  } finally {
+                                    setBusyTxId(null);
+                                  }
+                                }}
+                              >
+                                Return &amp; Remove
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {/* SHORTCUTS */}
+            {tab === 'shortcuts' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  ['Ctrl + K', 'Quick Search & Commands'],
+                  ['Ctrl + Shift + L', 'Instant Panic Lock'],
+                  ['Ctrl + Shift + H', 'Hide to System Tray'],
+                  ['Right-Click', 'Context Menu on Any Item or Folder'],
+                  ['Ctrl + Click', 'Multi-Select Items'],
+                  ['Drag → Folder', 'Move Item into Folder'],
+                  ['← / → Arrows', 'Turn Book & Slide Pages'],
+                  ['Ctrl + Wheel', 'Zoom Inside PDF Books'],
+                ].map(([key, desc]) => (
+                  <div
+                    key={key}
+                    className="p-3.5 rounded-xl border border-[var(--mv-border)] bg-black/25 flex items-center justify-between gap-3"
+                  >
+                    <span className="text-xs text-[var(--mv-text-muted)]">{desc}</span>
+                    <kbd className="text-[11px] font-mono px-2 py-1 rounded-md border border-[var(--mv-border)] bg-black/60 text-white shrink-0">
+                      {key}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

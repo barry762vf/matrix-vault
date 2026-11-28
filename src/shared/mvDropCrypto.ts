@@ -1,0 +1,165 @@
+import crypto from 'node:crypto';
+import type { VaultFolder, VaultItem } from './types';
+
+/**
+ * MV Drop Protocol v1 — Zero-Knowledge End-to-End Encrypted Device-to-Device Transfer
+ *
+ * Compatible with BOTH Node.js (MV Desktop) and Android Kotlin/JVM (MV Mobile):
+ * 1. Ephemeral ECDH P-256 (secp256r1) keypair per session (SPKI DER Base64)
+ * 2. One-Time Private Pairing Code (8 chars, 40-bit CSPRNG, formatted XXXX-XXXX)
+ * 3. Session Key = HKDF-SHA256(ECDH_Secret, sessionSalt, "MV-DROP-v1:" + cleanCode)
+ * 4. Mutual Auth Proof = HMAC-SHA256(sessionKey, "MV-PAIR-PROOF:" + sessionId + ":" + role)
+ * 5. Visual 6-Digit Safety Code = SHA-256("MV-SAFETY:" + sessionId + ":" + hex(sessionKey))
+ * 6. Payload Envelope encrypted with AES-256-GCM + AAD ("MV-DROP-ENVELOPE:" + sessionId)
+ */
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export interface MvDropKeyPair {
+  privateKey: crypto.KeyObject;
+  publicKeySpkiBase64: string;
+}
+
+export interface MvDropEncryptedEnvelope {
+  protocol: 'MV-DROP-1';
+  sessionId: string;
+  nonceBase64: string;
+  tagBase64: string;
+  ciphertextBase64: string;
+}
+
+export interface MvDropPayloadBundle {
+  protocol: 'MV-DROP-1';
+  senderDeviceName: string;
+  sentAt: string;
+  folders: VaultFolder[];
+  items: VaultItem[];
+  /** Map of blobId -> base64 raw file bytes (decrypted in RAM inside encrypted tunnel only) */
+  blobs: Record<string, string>;
+}
+
+export function normalizePairingCode(code: string): string {
+  return code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function generatePrivatePairingCode(): string {
+  const bytes = crypto.randomBytes(8);
+  let raw = '';
+  for (let i = 0; i < 8; i++) {
+    raw += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+
+export function generateEphemeralEcdhKeyPair(): MvDropKeyPair {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+  });
+  const spki = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+  return {
+    privateKey,
+    publicKeySpkiBase64: spki.toString('base64'),
+  };
+}
+
+export function deriveDropSessionKey(
+  myPrivateKey: crypto.KeyObject,
+  peerPublicKeySpkiBase64: string,
+  pairingCode: string,
+  sessionSaltBase64: string
+): Buffer {
+  const peerPub = crypto.createPublicKey({
+    key: Buffer.from(peerPublicKeySpkiBase64, 'base64'),
+    format: 'der',
+    type: 'spki',
+  });
+  const sharedSecret = crypto.diffieHellman({
+    privateKey: myPrivateKey,
+    publicKey: peerPub,
+  });
+
+  const cleanCode = normalizePairingCode(pairingCode);
+  const salt = Buffer.from(sessionSaltBase64, 'base64');
+  const info = Buffer.from(`MV-DROP-v1:${cleanCode}`, 'utf8');
+  const derived = crypto.hkdfSync('sha256', sharedSecret, salt, info, 32);
+  sharedSecret.fill(0);
+  return Buffer.from(derived);
+}
+
+export function computePairProof(
+  sessionKey: Buffer,
+  sessionId: string,
+  role: 'host' | 'client'
+): string {
+  return crypto
+    .createHmac('sha256', sessionKey)
+    .update(`MV-PAIR-PROOF:${sessionId}:${role}`)
+    .digest('base64');
+}
+
+export function verifyPairProof(
+  sessionKey: Buffer,
+  sessionId: string,
+  role: 'host' | 'client',
+  providedBase64: string
+): boolean {
+  const expected = Buffer.from(computePairProof(sessionKey, sessionId, role), 'base64');
+  const provided = Buffer.from(providedBase64 || '', 'base64');
+  if (expected.length !== provided.length) return false;
+  return crypto.timingSafeEqual(expected, provided);
+}
+
+export function computeSafetyCode(sessionKey: Buffer, sessionId: string): string {
+  const digest = crypto
+    .createHash('sha256')
+    .update(`MV-SAFETY:${sessionId}:`)
+    .update(sessionKey)
+    .digest();
+  const num = digest.readUInt32BE(0) % 1_000_000;
+  const padded = String(num).padStart(6, '0');
+  return `${padded.slice(0, 3)}-${padded.slice(3, 6)}`;
+}
+
+export function encryptDropBundle(
+  sessionKey: Buffer,
+  sessionId: string,
+  bundle: MvDropPayloadBundle
+): MvDropEncryptedEnvelope {
+  const nonce = crypto.randomBytes(12);
+  const aad = Buffer.from(`MV-DROP-ENVELOPE:${sessionId}`, 'utf8');
+  const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey, nonce);
+  cipher.setAAD(aad);
+  const plain = Buffer.from(JSON.stringify(bundle), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  plain.fill(0);
+
+  return {
+    protocol: 'MV-DROP-1',
+    sessionId,
+    nonceBase64: nonce.toString('base64'),
+    tagBase64: tag.toString('base64'),
+    ciphertextBase64: encrypted.toString('base64'),
+  };
+}
+
+export function decryptDropBundle(
+  sessionKey: Buffer,
+  envelope: MvDropEncryptedEnvelope
+): MvDropPayloadBundle {
+  if (envelope.protocol !== 'MV-DROP-1') {
+    throw new Error('Unsupported MV Drop protocol version');
+  }
+  const nonce = Buffer.from(envelope.nonceBase64, 'base64');
+  const tag = Buffer.from(envelope.tagBase64, 'base64');
+  const ciphertext = Buffer.from(envelope.ciphertextBase64, 'base64');
+  const aad = Buffer.from(`MV-DROP-ENVELOPE:${envelope.sessionId}`, 'utf8');
+
+  const decipher = crypto.createDecipheriv('aes-256-gcm', sessionKey, nonce);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const parsed = JSON.parse(plain.toString('utf8')) as MvDropPayloadBundle;
+  plain.fill(0);
+  return parsed;
+}

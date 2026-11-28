@@ -1,0 +1,80 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { MvElectronApi } from '../shared/ipc';
+
+const api: MvElectronApi = {
+  listVaults: () => ipcRenderer.invoke('mv:listVaults'),
+  getDefaultVaultsDir: () => ipcRenderer.invoke('mv:getDefaultVaultsDir'),
+  pickFolder: (title) => ipcRenderer.invoke('mv:pickFolder', title),
+  pickFoldersToImport: () => ipcRenderer.invoke('mv:pickFoldersToImport'),
+  pickFilesToImport: () => ipcRenderer.invoke('mv:pickFilesToImport'),
+  pickBackupFile: () => ipcRenderer.invoke('mv:pickBackupFile'),
+  createVault: (args) => ipcRenderer.invoke('mv:createVault', args),
+  unlockVault: (args) => ipcRenderer.invoke('mv:unlockVault', args),
+  lockVault: () => ipcRenderer.invoke('mv:lockVault'),
+  removeKnownVault: (vaultPath) => ipcRenderer.invoke('mv:removeKnownVault', vaultPath),
+  saveManifest: (manifest) => ipcRenderer.invoke('mv:saveManifest', manifest),
+  importPaths: (args) => ipcRenderer.invoke('mv:importPaths', args),
+  returnItemToOriginalPath: (args) => ipcRenderer.invoke('mv:returnItemToOriginalPath', args),
+  returnTransactionToOriginalPath: (args) =>
+    ipcRenderer.invoke('mv:returnTransactionToOriginalPath', args),
+  storeBufferBlob: (bytes) => ipcRenderer.invoke('mv:storeBufferBlob', bytes),
+  readBlobBytes: (blobId) => ipcRenderer.invoke('mv:readBlobBytes', blobId),
+  readBlobText: (blobId) => ipcRenderer.invoke('mv:readBlobText', blobId),
+  updateFileBlobText: (itemId, text) => ipcRenderer.invoke('mv:updateFileBlobText', { itemId, text }),
+  updateFileBlobBytes: (itemId, bytes) =>
+    ipcRenderer.invoke('mv:updateFileBlobBytes', { itemId, bytes }),
+  permanentlyDeleteItem: (itemId) => ipcRenderer.invoke('mv:permanentlyDeleteItem', itemId),
+  exportItemDecrypted: (itemId) => ipcRenderer.invoke('mv:exportItemDecrypted', itemId),
+  changePassword: (currentPassword, newPassword) =>
+    ipcRenderer.invoke('mv:changePassword', { currentPassword, newPassword }),
+  configureDuressPassword: (masterPassword, duressPassword) =>
+    ipcRenderer.invoke('mv:configureDuressPassword', { masterPassword, duressPassword }),
+  runIntegrityAudit: () => ipcRenderer.invoke('mv:runIntegrityAudit'),
+  getMemoryTelemetry: () => ipcRenderer.invoke('mv:getMemoryTelemetry'),
+  setScreenShield: (enabled) => ipcRenderer.invoke('mv:setScreenShield', enabled),
+  setSleepAutoLock: (enabled) => ipcRenderer.invoke('mv:setSleepAutoLock', enabled),
+  hideToTray: () => ipcRenderer.invoke('mv:hideToTray'),
+  windowMinimize: () => ipcRenderer.invoke('mv:windowMinimize'),
+  windowToggleMaximize: () => ipcRenderer.invoke('mv:windowToggleMaximize'),
+  windowClose: () => ipcRenderer.invoke('mv:windowClose'),
+  windowIsMaximized: () => ipcRenderer.invoke('mv:windowIsMaximized'),
+  onWindowMaximizedChange: (callback) => {
+    const listener = (_evt: Electron.IpcRendererEvent, isMax: boolean) => callback(isMax);
+    ipcRenderer.on('mv:window-maximized', listener);
+    return () => ipcRenderer.removeListener('mv:window-maximized', listener);
+  },
+  exportEncryptedBackup: () => ipcRenderer.invoke('mv:exportEncryptedBackup'),
+  importEncryptedBackup: () => ipcRenderer.invoke('mv:importEncryptedBackup'),
+  copySecret: (text, clearAfterSec) =>
+    ipcRenderer.invoke('mv:copySecret', { text, clearAfterSec }),
+  clearClipboardNow: () => ipcRenderer.invoke('mv:clearClipboardNow'),
+  openExternalUrl: (url) => ipcRenderer.invoke('mv:openExternalUrl', url),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  onVaultLocked: (callback) => {
+    const listener = (_evt: Electron.IpcRendererEvent, reason: string) => callback(reason);
+    ipcRenderer.on('mv:vault-locked', listener);
+    return () => ipcRenderer.removeListener('mv:vault-locked', listener);
+  },
+  onClipboardCleared: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('mv:clipboard-cleared', listener);
+    return () => ipcRenderer.removeListener('mv:clipboard-cleared', listener);
+  },
+  mvDropStartSession: () => ipcRenderer.invoke('mv:dropStartSession'),
+  mvDropStopSession: () => ipcRenderer.invoke('mv:dropStopSession'),
+  mvDropGetStatus: () => ipcRenderer.invoke('mv:dropGetStatus'),
+  mvDropListIncoming: () => ipcRenderer.invoke('mv:dropListIncoming'),
+  mvDropStageItems: (args) => ipcRenderer.invoke('mv:dropStageItems', args),
+  mvDropSendDirect: (args) => ipcRenderer.invoke('mv:dropSendDirect', args),
+  mvDropAcceptOffer: (args) => ipcRenderer.invoke('mv:dropAcceptOffer', args),
+  mvDropDeclineOffer: (offerId) => ipcRenderer.invoke('mv:dropDeclineOffer', offerId),
+  onMvDropEvent: (callback) => {
+    const listener = (_evt: Electron.IpcRendererEvent, event: string, payload?: unknown) =>
+      callback(event, payload);
+    ipcRenderer.on('mv:drop-event', listener);
+    return () => ipcRenderer.removeListener('mv:drop-event', listener);
+  },
+  checkForUpdates: () => ipcRenderer.invoke('mv:checkForUpdates'),
+};
+
+contextBridge.exposeInMainWorld('mvApi', api);
