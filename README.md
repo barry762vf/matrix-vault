@@ -1,93 +1,163 @@
 <div align="center">
-  <img src="src/renderer/assets/mv-logo.png" alt="MV — Matrix Vault Logo" width="110" />
+  <img src="src/renderer/assets/mv-logo.png" alt="MV — Matrix Vault" width="124" />
 
   <h1>MV — Matrix Vault</h1>
 
   <p>
-    <strong>Zero-Knowledge Encrypted Personal Vault &amp; Offline MV Drop QuickShare</strong><br />
-    for <strong>Windows Desktop</strong> and <strong>Android</strong>
+    <strong>Your secrets shouldn't live on someone else's cloud — or in plaintext on your drive.</strong><br />
+    An open-source, zero-knowledge encrypted personal vault, offline artifact reader, and encrypted PC ↔ Phone QuickShare suite for <strong>Windows</strong> and <strong>Android</strong>.
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases">
-      <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?include_prereleases&style=for-the-badge&color=10e87a&labelColor=0b110e" alt="Latest Release" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.0.0.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.0.0.apk">
+      <img src="https://img.shields.io/badge/Download_Android-.apk_(8.0+)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    </a>
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
+      <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
+    </a>
+  </p>
+
+  <p>
     <a href="./LICENSE">
-      <img src="https://img.shields.io/badge/License-GPL--3.0-10e87a?style=for-the-badge&labelColor=0b110e" alt="GPL-3.0 License" />
+      <img src="https://img.shields.io/badge/License-GPL--3.0-10e87a?style=flat-square&labelColor=0b110e" alt="GPL-3.0" />
     </a>
-    <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-2dd4bf?style=for-the-badge&labelColor=0b110e" alt="AES-256-GCM" />
-    <img src="https://img.shields.io/badge/Cloud-Zero%20Cloud%20%2F%20Offline-38bdf8?style=for-the-badge&labelColor=0b110e" alt="Zero Cloud" />
+    <img src="https://img.shields.io/badge/Crypto-AES--256--GCM_%2B_scrypt_%2B_ECDH_P--256-10e87a?style=flat-square&labelColor=0b110e" alt="AES-256-GCM" />
+    <img src="https://img.shields.io/badge/Telemetry-Zero_Cloud_%2F_Offline_First-2dd4bf?style=flat-square&labelColor=0b110e" alt="Offline First" />
+    <a href="./SECURITY.md">
+      <img src="https://img.shields.io/badge/Security-Threat_Model_%26_Audit-f59e0b?style=flat-square&labelColor=0b110e" alt="Security Policy" />
+    </a>
   </p>
 </div>
 
 ---
 
-## Downloads
+## Direct Downloads (v1.0.0)
 
-All official installers are distributed via **GitHub Releases** (alongside `SHA256SUMS.txt` so you can verify file integrity before installing):
+| Platform | File | Direct Download | Notes |
+| :--- | :--- | :--- | :--- |
+| **Windows 10 / 11 (x64)** | `MV-Setup-1.0.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.0.0.exe) | Fast desktop installer · Zero-disk-leakage RAM streaming |
+| **Android (8.0+)** | `MV-Mobile-1.0.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.0.0.apk) | Native Kotlin + Jetpack Compose · `FLAG_SECURE` + Bluetooth |
+| **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally before installing |
 
-| Platform | Package | Download |
-| :--- | :--- | :--- |
-| **Windows (64-bit)** | Desktop Installer (`MV-Setup-*.exe`) | [**Download for Windows**](https://github.com/barry762vf/matrix-vault/releases/latest) |
-| **Android (8.0+)** | Native Companion App (`MV-Mobile-*.apk`) | [**Download Android APK**](https://github.com/barry762vf/matrix-vault/releases/latest) |
-| **Verification** | Checksums (`SHA256SUMS.txt`) | [**View All Releases & Checksums**](https://github.com/barry762vf/matrix-vault/releases) |
+<details>
+<summary><strong>How to verify your download SHA-256 checksum</strong></summary>
 
-> **Why GitHub Releases instead of storing `.exe`/`.apk` inside Git?**
-> Hosting binaries on GitHub Releases keeps cloning fast while giving everyone 1-click downloads, automatic SHA-256 checksums, and built-in update checking inside both apps (**Settings → Privacy & Lock → Check for Updates** on PC, or the **Update** button in MV Mobile).
-
----
-
-## Key Features
-
-### Zero-Knowledge Security
-- **Desktop Crypto Engine:** Chunked **AES-256-GCM** (1 MB chunks with unique IVs, AAD binding, and HKDF-SHA256 subkeys) wrapped by **scrypt** (`N=131072, r=8, p=1`) key slots. Zero plaintext filenames, folder names, thumbnails, or temp files ever touch disk.
-- **Android Crypto Engine:** **PBKDF2WithHmacSHA256** (210,000 iterations) + **AES-256-GCM** inside app-private storage (`allowBackup="false"`).
-- **Duress Decoy Vault:** Configure an optional secondary password that unlocks an innocent decoy vault while keeping your real vault completely hidden.
-- **Anti-Screenshot & Anti-AI Screen Shield:** Enabled by default using Electron `setContentProtection(true)` on Windows and `FLAG_SECURE` on Android.
-- **Hardened Clipboard Auto-Wipe:** Excludes copied secrets from Windows Clipboard History (`Win+V`) and Cloud Clipboard, marks Android 13+ clips as `EXTRA_IS_SENSITIVE`, and wipes automatically on timer or vault lock.
-- **Per-Folder PIN Lock:** Seal sensitive folders individually with a secondary PIN that re-locks whenever MV locks.
-- **Privacy-First Updates:** Zero silent phone-home. Both apps only contact GitHub Releases when you click **Check for Updates** (or explicitly enable the opt-in toggle).
-
-### MV Drop — Encrypted PC ↔ Phone QuickShare
-Share files, folders, photos, passwords, people dossiers, and notes directly between **MV Desktop** and **MV Mobile** with **zero internet and zero cloud servers**:
-1. Open **MV Drop** on PC to generate a fresh ephemeral **ECDH P-256** session, QR code, and one-time 8-character **Private Pairing Code** (`XXXX-XXXX`).
-2. Connect from **MV Mobile** over local Wi-Fi, Phone Hotspot, Bluetooth Tether, or native Android **Bluetooth RFCOMM** and enter the Private Pairing Code.
-3. Both devices verify a matching **6-digit Safety Code** via mutual **HMAC-SHA256** authentication, then transfer inside an **AES-256-GCM** encrypted tunnel with explicit **Accept / Decline** approval.
-
-### Dedicated Workspaces & Offline Artifact Viewers
-- **Workspaces:** Overview, Starred, Passwords & 2FA (offline RFC 6238 TOTP, health audit, history, generator), People Dossiers, Encrypted Notes (interactive checklists), Intel Map (pan/zoom knowledge graph), and MV Drop.
-- **Offline Viewers:** Photo Book, HiDPI PDF Book, PowerPoint Slide Book, Editable Clipped Excel Sheets, Sandboxed Offline HTML/SVG Browser, RAM ZIP Inspector, Bound Notebook, and Custom CRT Video/Audio Player.
-- **Safe Move from PC & Transaction Log:** Encrypts and verifies SHA-256 before removing originals (blocking OS/system directories), with 1-click Return-to-PC restoration.
+On **Windows (PowerShell)**:
+```powershell
+Get-FileHash .\MV-Setup-1.0.0.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.0.0.apk -Algorithm SHA256
+```
+Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
+</details>
 
 ---
 
-## Repository Layout
+## Why MV?
 
-- `src/` — Electron + React + TypeScript desktop app (Windows)
-- `tests/` — Vitest cryptographic, Safe Move, MV Drop & updater test suite
-- `mv-mobile/` — Native Android Kotlin + Jetpack Compose companion app
-- `.github/workflows/release.yml` — Automated release build workflow (Windows `.exe` + Android `.apk` + `SHA256SUMS.txt`)
+Most privacy apps force you to choose between a **password manager**, an **encrypted folder**, a **note app**, and a **cloud sync subscription**. MV unifies all of them into a single **100% offline, zero-knowledge vault** with an Apple Obsidian Glass × Matrix interface.
 
-## Building from Source
+| Capability | Ordinary Folders | Cloud Vaults | **MV — Matrix Vault** |
+| :--- | :---: | :---: | :---: |
+| Zero cloud servers & zero accounts | ✅ | ❌ | **✅ 100% Offline** |
+| Zero plaintext filenames, folders, or temp files on disk | ❌ | ⚠️ | **✅ Chunked AES-256-GCM** |
+| Anti-Screenshot & Anti-AI Screen Shield | ❌ | ❌ | **✅ OS-level protection** |
+| Duress / Decoy Password (plausible deniability) | ❌ | ❌ | **✅ Dual key slots** |
+| Built-in Offline Readers (PDF/Photo/PPTX Books, Editable Excel, HTML) | ❌ | ❌ | **✅ 10 RAM-only viewers** |
+| Passwords + Live Offline 2FA (TOTP) + People Dossiers + Intel Map | ❌ | Partial | **✅ Dedicated workspaces** |
+| Encrypted PC ↔ Phone Transfer without Cloud (**MV Drop**) | ❌ | ❌ | **✅ ECDH + Private Code** |
 
-### Desktop (Windows)
+---
+
+## What's Inside
+
+### 1. Zero-Knowledge Encryption (Desktop & Android)
+- **Zero Disk Leakage:** Every file is split into **1 MB chunks** encrypted with **AES-256-GCM** (unique per-chunk IV, AAD binding, and HKDF-SHA256 subkeys). Videos, audio, PDFs, and photos stream strictly in **RAM** (`mv-stream://`) — never extracted to `%TEMP%`.
+- **Master + Duress Decoy Password:** Unlocking with your decoy password opens a completely separate, innocent vault while your real vault stays cryptographically indistinguishable.
+- **Anti-Screenshot & Anti-AI Shield:** Uses Windows `setContentProtection(true)` and Android `FLAG_SECURE` so screen capture tools and AI screen readers see a solid black screen.
+- **Hardened Clipboard Auto-Wipe:** Excludes copied secrets from Windows 10/11 Clipboard History (`Win+V`) & Cloud Sync, flags Android 13+ clips as `EXTRA_IS_SENSITIVE`, and wipes automatically on countdown or lock.
+- **Per-Folder PIN Lock:** Right-click any folder to seal it with a secondary PIN that automatically re-locks whenever MV locks.
+- **Safe Move from PC + Return-to-PC:** Import or safely move files/folders from disk with SHA-256 verification before removing originals (OS/system directories are strictly blocked), complete with an encrypted Transaction Log and 1-click **Return to PC**.
+
+### 2. MV Drop — Private PC ↔ Phone QuickShare (Zero Cloud)
+Transfer files, folders, photos, passwords, contacts, and notes directly between **MV Desktop** and **MV Mobile** over **Local Wi-Fi, Phone Hotspot, Bluetooth Tether, or Android Bluetooth RFCOMM**:
+
+```mermaid
+sequenceDiagram
+    participant PC as MV Desktop (Windows)
+    participant Phone as MV Mobile (Android)
+    Note over PC: Generates ephemeral ECDH P-256 keypair<br/>+ one-time 8-char Private Pairing Code (XXXX-XXXX)
+    Phone->>PC: GET /mv-drop/hello (discovers session + host public key)
+    Note over PC,Phone: Both derive Session Key via<br/>HKDF-SHA256(ECDH_SharedSecret, Salt, "MV-DROP-v1:" + PrivateCode)
+    Phone->>PC: POST /mv-drop/pair (client public key + HMAC proof)
+    PC-->>Phone: Host HMAC proof + 6-digit Visual Safety Code
+    Note over PC,Phone: User verifies matching 6-digit Safety Code<br/>Transfer sealed with AES-256-GCM + explicit Accept/Decline
+```
+
+### 3. Dedicated Workspaces & Offline Physical Artifact Viewers
+- **Workspaces:**
+  - **Overview:** Command hero, KPI summary, Recently Opened strip, visual folder shelf, and uniform artifact grid.
+  - **Passwords & 2FA:** Split-pane vault with Health tabs (`All`, `2FA`, `Weak`, `Reused`, `Starred`), live offline RFC 6238 TOTP countdown rings, Password History, >180-day age warnings, and Random/Passphrase Generator.
+  - **People Dossiers:** Encrypted contact profiles with encrypted avatar photos, relationship filters, copy pills, and linked records.
+  - **Encrypted Notes:** Split/Edit/Read Markdown workspace with clickable auto-saving `- [ ]` / `- [x]` checklists.
+  - **Intel Map:** Interactive pan/zoom knowledge graph with folder clustering, animated Matrix data pulses, 1-click **Connect Mode**, and Search Fly-To.
+  - **Starred:** Executive quick-launch board with 1-click password copy.
+- **10 Offline Artifact Viewers:** Photo Book (2-page flipbook), HiDPI PDF Book (2-page + Night Ink + bookmarks), PowerPoint `.pptx` Slide Book, Editable Clipped Excel `.xlsx`/`.csv` Sheet, Sandboxed Offline HTML/SVG Browser, RAM `.zip` Archive Inspector, Bound Word/Code Notebook, and Custom CRT Video/Audio Player.
+- **Productivity Shortcuts:** Apple-style **Spotlight Search** in the titlebar, `Ctrl+K` Command Palette, `Ctrl+N` unified **Creation Studio**, **Spacebar Quick Look**, `Ctrl+Shift+L` Panic Lock, and `Ctrl+Shift+H` Stealth System Tray.
+
+### 4. Privacy-First Updates
+MV **never phones home silently**. Both apps stay 100% offline unless you manually click **Check for Updates** (or explicitly enable the opt-in toggle in Settings), which queries only the public GitHub Releases API and displays the release's `SHA-256` checksum.
+
+---
+
+## Architecture & Repository Layout
+
+```text
+matrix-vault/
+├── src/
+│   ├── main/                 # Electron main process, scrypt + chunked AES-256-GCM vault engine, MV Drop server
+│   ├── renderer/             # React + TypeScript UI, dedicated workspaces, 10 offline artifact viewers
+│   └── shared/               # Shared types, RFC 6238 TOTP, MV Drop ECDH crypto, folder PIN, updater
+├── mv-mobile/                # Native Android app (Kotlin + Jetpack Compose + Bluetooth RFCOMM + MV Drop)
+├── tests/                    # Vitest suite (zero-knowledge disk audit, tamper detection, Safe Move, MV Drop)
+└── .github/workflows/        # Automated Windows + Android release & SHA256SUMS CI pipeline
+```
+
+---
+
+## Building From Source
+
+### Windows Desktop (Node.js 20+)
 
 ```bash
+git clone https://github.com/barry762vf/matrix-vault.git
+cd matrix-vault
 npm install
 npm run typecheck
 npm run test
 npm run pack:win
 ```
+Packaged outputs appear in `release/MV-Setup-1.0.0.exe` and `release/win-unpacked/MV.exe`.
 
-### Android (`mv-mobile/`)
-
-Requires JDK 17 and Android SDK 35:
+### Android Companion (`mv-mobile/`, JDK 17 + Android SDK 35)
 
 ```bash
 cd mv-mobile
 gradle assembleDebug
 ```
+APK output: `mv-mobile/app/build/outputs/apk/debug/app-debug.apk`.
 
-## License
+---
 
-Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](./LICENSE).
+## Security & Contributing
+
+- **Security Audits & Disclosures:** Please read [SECURITY.md](./SECURITY.md) for our cryptographic specification and responsible disclosure guidelines.
+- **Contributing:** PRs, security reviews, viewer improvements, and translations are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md).
+- **License:** Released under the **GNU General Public License v3.0** ([LICENSE](./LICENSE)) so MV and its security improvements stay free and open source forever.
+
+<div align="center">
+  <br />
+  <strong>If MV helps protect your privacy, consider giving the repo a ⭐ on GitHub!</strong>
+</div>
