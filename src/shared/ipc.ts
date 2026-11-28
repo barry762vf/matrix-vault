@@ -75,7 +75,16 @@ export interface MvElectronApi {
   getPathForFile(file: File): string;
   onVaultLocked(callback: (reason: string) => void): () => void;
   onClipboardCleared(callback: () => void): () => void;
-  mvDropStartSession(): Promise<MvDropSessionInfo>;
+  mvDropStartSession(options?: {
+    includeCodeInQr?: boolean;
+    autoApproveSync?: boolean;
+  }): Promise<MvDropSessionInfo>;
+  mvDropSetOptions(options: {
+    includeCodeInQr?: boolean;
+    autoApproveSync?: boolean;
+    preferredIp?: string;
+  }): Promise<MvDropSessionInfo | null>;
+  mvDropEnsureFirewall(): Promise<{ ok: boolean; message: string }>;
   mvDropStopSession(): Promise<void>;
   mvDropGetStatus(): Promise<MvDropSessionInfo | null>;
   mvDropListIncoming(): Promise<IncomingDropOffer[]>;

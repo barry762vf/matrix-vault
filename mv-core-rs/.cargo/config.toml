@@ -1,0 +1,8 @@
+[target.aarch64-linux-android]
+linker = "C:\\Users\\Omen-16\\AppData\\Local\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\aarch64-linux-android26-clang.cmd"
+
+[target.armv7-linux-androideabi]
+linker = "C:\\Users\\Omen-16\\AppData\\Local\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\armv7a-linux-androideabi26-clang.cmd"
+
+[target.x86_64-linux-android]
+linker = "C:\\Users\\Omen-16\\AppData\\Local\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\x86_64-linux-android26-clang.cmd"

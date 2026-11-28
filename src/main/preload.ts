@@ -60,7 +60,9 @@ const api: MvElectronApi = {
     ipcRenderer.on('mv:clipboard-cleared', listener);
     return () => ipcRenderer.removeListener('mv:clipboard-cleared', listener);
   },
-  mvDropStartSession: () => ipcRenderer.invoke('mv:dropStartSession'),
+  mvDropStartSession: (options) => ipcRenderer.invoke('mv:dropStartSession', options),
+  mvDropSetOptions: (options) => ipcRenderer.invoke('mv:dropSetOptions', options),
+  mvDropEnsureFirewall: () => ipcRenderer.invoke('mv:dropEnsureFirewall'),
   mvDropStopSession: () => ipcRenderer.invoke('mv:dropStopSession'),
   mvDropGetStatus: () => ipcRenderer.invoke('mv:dropGetStatus'),
   mvDropListIncoming: () => ipcRenderer.invoke('mv:dropListIncoming'),

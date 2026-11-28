@@ -12,6 +12,8 @@ import com.mv.vault.data.MvItem
 import com.mv.vault.data.MvManifest
 import com.mv.vault.data.VaultRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,14 +48,59 @@ data class PendingMobileDrop(
     val blobsBase64: Map<String, String>
 )
 
+data class ParsedQrDrop(
+    val ips: List<String>,
+    val port: Int,
+    val sessionId: String,
+    val deviceName: String,
+    val embeddedCode: String?
+)
+
+data class BidirectionalSyncResult(
+    val peerDeviceName: String,
+    val connectedIp: String,
+    val safetyCode: String,
+    val sentCount: Int,
+    val receivedDrop: PendingMobileDrop
+)
+
 /**
- * Dual-Transport Zero-Knowledge MV Drop Engine for Android:
- * 1. Direct Encrypted LAN / Hotspot / Bluetooth PAN Tunnel (interoperates 1:1 with MV PC!)
- * 2. Native Android Bluetooth RFCOMM QuickShare (custom UUID, ECDH P-256 + Private Code + AES-256-GCM)
+ * Dual-Transport Zero-Knowledge MV Drop Engine for Android (v1.1.0):
+ * 1. 1-Scan QR Multi-IP Auto-Discovery + Bidirectional Auto-Sync (PC <-> Phone)
+ * 2. Direct Local Wi-Fi / Hotspot / Bluetooth PAN Encrypted Tunnel
+ * 3. Native Android Bluetooth RFCOMM QuickShare (custom MV UUID)
  */
 class MvDropEngine(private val repo: VaultRepository) {
     companion object {
         val MV_BLUETOOTH_UUID: UUID = UUID.fromString("a7d93e10-4b2f-4e9c-9a18-0d6c2f7b1101")
+
+        fun parseQrPayload(raw: String): ParsedQrDrop? {
+            return try {
+                val obj = JSONObject(raw.trim())
+                val port = obj.optInt("p", 0)
+                if (port <= 0) return null
+                val list = mutableListOf<String>()
+                val h = obj.optString("h")
+                if (h.isNotBlank()) list.add(h)
+                val ipsArr = obj.optJSONArray("ips")
+                if (ipsArr != null) {
+                    for (i in 0 until ipsArr.length()) {
+                        val ip = ipsArr.optString(i)
+                        if (ip.isNotBlank() && ip !in list) list.add(ip)
+                    }
+                }
+                if (list.isEmpty()) return null
+                ParsedQrDrop(
+                    ips = list,
+                    port = port,
+                    sessionId = obj.optString("s"),
+                    deviceName = obj.optString("d", "MV PC"),
+                    embeddedCode = obj.optString("c").ifBlank { null }
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private var serverSocket: ServerSocket? = null
@@ -73,7 +120,8 @@ class MvDropEngine(private val repo: VaultRepository) {
                 if (!ni.isUp || ni.isLoopback) continue
                 for (addr in ni.inetAddresses) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return addr.hostAddress ?: continue
+                        val ip = addr.hostAddress ?: continue
+                        if (!ip.startsWith("169.254.")) return ip
                     }
                 }
             }
@@ -86,6 +134,7 @@ class MvDropEngine(private val repo: VaultRepository) {
     @SuppressLint("MissingPermission")
     fun listPairedBluetoothDevices(): List<BluetoothDevice> {
         return try {
+            @Suppress("DEPRECATION")
             val adapter = BluetoothAdapter.getDefaultAdapter() ?: return emptyList()
             if (!adapter.isEnabled) return emptyList()
             adapter.bondedDevices?.toList() ?: emptyList()
@@ -94,7 +143,108 @@ class MvDropEngine(private val repo: VaultRepository) {
         }
     }
 
-    /** Start Phone Receiver (Local Encrypted Socket + Optional Bluetooth RFCOMM Listener) */
+    /** Probe all candidate PC IPs in parallel and return the first responsive LAN IP */
+    suspend fun resolveReachableIp(candidateIps: List<String>, port: Int): String =
+        withContext(Dispatchers.IO) {
+            val probes = candidateIps.distinct().map { ip ->
+                async {
+                    try {
+                        val conn = (URL("http://$ip:$port/mv-drop/ping").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 1800
+                            readTimeout = 1800
+                        }
+                        if (conn.responseCode in 200..299) ip else null
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+            val found = probes.awaitAll().firstOrNull { it != null }
+            found ?: throw IllegalStateException(
+                "Could not reach PC (${candidateIps.joinToString(", ")}:$port). Make sure PC & Phone are on the same Wi-Fi/Hotspot and click 'Allow Firewall' on PC."
+            )
+        }
+
+    /**
+     * 1-Scan QR Bidirectional Auto-Sync:
+     * 1. Probes all IPs embedded in PC QR in parallel
+     * 2. Authenticates via ECDH P-256 + Private Code + HMAC-SHA256 (Rust core)
+     * 3. Sends Phone vault -> PC merges -> PC returns PC delta -> Phone merges!
+     */
+    suspend fun autoSyncWithPc(
+        candidateIps: List<String>,
+        port: Int,
+        code: String,
+        manifest: MvManifest
+    ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
+        val reachableIp = resolveReachableIp(candidateIps, port)
+        val base = "http://$reachableIp:$port"
+        val hello = JSONObject(httpGet("$base/mv-drop/hello"))
+        val sid = hello.getString("sessionId")
+        val peerName = hello.optString("deviceName", "MV PC")
+        val kp = MvDropCrypto.generateEphemeralKeyPair()
+        val key = MvDropCrypto.deriveSessionKey(
+            kp.private,
+            hello.getString("hostPubSpkiBase64"),
+            code,
+            hello.getString("sessionSaltBase64")
+        )
+        try {
+            val pairResp = JSONObject(
+                httpPost(
+                    "$base/mv-drop/pair",
+                    JSONObject().apply {
+                        put("clientPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(kp))
+                        put("clientProofBase64", MvDropCrypto.computePairProof(key, sid, "client"))
+                        put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                    }.toString()
+                )
+            )
+            require(pairResp.optBoolean("ok")) { pairResp.optString("error", "Invalid Private Code") }
+            require(MvDropCrypto.verifyPairProof(key, sid, "host", pairResp.getString("hostProofBase64"))) {
+                "PC cryptographic verification failed"
+            }
+
+            // Build Phone's encrypted bundle (all folders, items, and file blobs <= 25MB)
+            val blobsObj = JSONObject()
+            for (it in manifest.items) {
+                val bid = it.file?.blobId ?: continue
+                if (!blobsObj.has(bid) && (it.file.size <= 25L * 1024L * 1024L)) {
+                    try {
+                        val raw = repo.readBlob(bid)
+                        blobsObj.put(bid, MvVaultCrypto.b64Encode(raw))
+                        raw.fill(0)
+                    } catch (_: Exception) {}
+                }
+            }
+            val phoneBundle = JSONObject().apply {
+                put("protocol", "MV-DROP-1")
+                put("senderDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                put("sentAt", Instant.now().toString())
+                put("folders", JSONArray().apply { manifest.folders.forEach { put(it.toJson()) } })
+                put("items", JSONArray().apply { manifest.items.forEach { put(it.toJson()) } })
+                put("blobs", blobsObj)
+            }
+
+            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString())
+            val replyEnv = JSONObject(httpPost("$base/mv-drop/sync", reqEnv.toString()))
+            val replyPlain = MvDropCrypto.decryptEnvelope(key, replyEnv)
+            val safety = MvDropCrypto.computeSafetyCode(key, sid)
+            val received = parseBundleToDrop(JSONObject(replyPlain), safety)
+
+            BidirectionalSyncResult(
+                peerDeviceName = peerName,
+                connectedIp = reachableIp,
+                safetyCode = safety,
+                sentCount = manifest.items.size,
+                receivedDrop = received
+            )
+        } finally {
+            key.fill(0)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun startHostSession(
         enableBluetooth: Boolean,
@@ -114,7 +264,6 @@ class MvDropEngine(private val repo: VaultRepository) {
         val localPort = ss.localPort
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
-        // HTTP/JSON encrypted tunnel listener (talks directly with PC's "Send Direct")
         Thread {
             while (running.get()) {
                 try {
@@ -128,10 +277,10 @@ class MvDropEngine(private val repo: VaultRepository) {
             }
         }.start()
 
-        // Native Bluetooth RFCOMM Encrypted Listener (Phone <-> Phone / BT peers)
         var btOk = false
         if (enableBluetooth) {
             try {
+                @Suppress("DEPRECATION")
                 val adapter = BluetoothAdapter.getDefaultAdapter()
                 if (adapter != null && adapter.isEnabled) {
                     val bss = adapter.listenUsingRfcommWithServiceRecord("MV_DROP_E2EE", MV_BLUETOOTH_UUID)
@@ -183,7 +332,6 @@ class MvDropEngine(private val repo: VaultRepository) {
             val inp = BufferedInputStream(s.getInputStream())
             val out = BufferedOutputStream(s.getOutputStream())
             val headerBytes = ByteArrayOutputStream()
-            var prev = 0
             var matched = 0
             while (true) {
                 val b = inp.read()
@@ -197,7 +345,6 @@ class MvDropEngine(private val repo: VaultRepository) {
                     else -> if (b == '\r'.code) 1 else 0
                 }
                 if (matched == 4) break
-                prev = b
             }
             val headerText = headerBytes.toString("UTF-8")
             val lines = headerText.split("\r\n")
@@ -229,6 +376,7 @@ class MvDropEngine(private val repo: VaultRepository) {
 
             try {
                 when {
+                    method == "GET" && path == "/mv-drop/ping" -> sendJson(200, JSONObject().put("ok", true))
                     method == "GET" && path == "/mv-drop/hello" -> {
                         sendJson(200, JSONObject().apply {
                             put("protocol", "MV-DROP-1")
@@ -260,8 +408,7 @@ class MvDropEngine(private val repo: VaultRepository) {
                         sessionKey?.fill(0)
                         sessionKey = derived
                         val safety = MvDropCrypto.computeSafetyCode(derived, sessionId)
-                        val peerName = body.optString("clientDeviceName", "MV PC")
-                        onPaired(peerName, safety)
+                        onPaired(body.optString("clientDeviceName", "MV PC"), safety)
                         sendJson(200, JSONObject().apply {
                             put("ok", true)
                             put("hostProofBase64", MvDropCrypto.computePairProof(derived, sessionId, "host"))
@@ -339,106 +486,6 @@ class MvDropEngine(private val repo: VaultRepository) {
         }
     }
 
-    /** Pull staged encrypted items FROM PC using PC's IP:Port + Private Pairing Code */
-    suspend fun pullFromPc(host: String, port: Int, code: String): PendingMobileDrop =
-        withContext(Dispatchers.IO) {
-            val base = "http://${host.trim()}:$port"
-            val hello = JSONObject(httpGet("$base/mv-drop/hello"))
-            val sid = hello.getString("sessionId")
-            val kp = MvDropCrypto.generateEphemeralKeyPair()
-            val key = MvDropCrypto.deriveSessionKey(
-                kp.private,
-                hello.getString("hostPubSpkiBase64"),
-                code,
-                hello.getString("sessionSaltBase64")
-            )
-            try {
-                val pairResp = JSONObject(
-                    httpPost(
-                        "$base/mv-drop/pair",
-                        JSONObject().apply {
-                            put("clientPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(kp))
-                            put("clientProofBase64", MvDropCrypto.computePairProof(key, sid, "client"))
-                            put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-                        }.toString()
-                    )
-                )
-                require(pairResp.optBoolean("ok")) { pairResp.optString("error", "Invalid Private Code") }
-                require(MvDropCrypto.verifyPairProof(key, sid, "host", pairResp.getString("hostProofBase64"))) {
-                    "PC authentication failed"
-                }
-
-                val envJson = JSONObject(httpGet("$base/mv-drop/pull"))
-                val bundleStr = MvDropCrypto.decryptEnvelope(key, envJson)
-                val safety = MvDropCrypto.computeSafetyCode(key, sid)
-                parseBundleToDrop(JSONObject(bundleStr), safety)
-            } finally {
-                key.fill(0)
-            }
-        }
-
-    /** Push encrypted items FROM Phone TO PC using PC's IP:Port + Private Pairing Code */
-    suspend fun pushToPc(
-        host: String,
-        port: Int,
-        code: String,
-        manifest: MvManifest,
-        selectedItemIds: Set<String>
-    ): Pair<String, Int> = withContext(Dispatchers.IO) {
-        val base = "http://${host.trim()}:$port"
-        val hello = JSONObject(httpGet("$base/mv-drop/hello"))
-        val sid = hello.getString("sessionId")
-        val kp = MvDropCrypto.generateEphemeralKeyPair()
-        val key = MvDropCrypto.deriveSessionKey(
-            kp.private,
-            hello.getString("hostPubSpkiBase64"),
-            code,
-            hello.getString("sessionSaltBase64")
-        )
-        try {
-            val pairResp = JSONObject(
-                httpPost(
-                    "$base/mv-drop/pair",
-                    JSONObject().apply {
-                        put("clientPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(kp))
-                        put("clientProofBase64", MvDropCrypto.computePairProof(key, sid, "client"))
-                        put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-                    }.toString()
-                )
-            )
-            require(pairResp.optBoolean("ok")) { pairResp.optString("error", "Invalid Private Code") }
-            require(MvDropCrypto.verifyPairProof(key, sid, "host", pairResp.getString("hostProofBase64"))) {
-                "PC authentication failed"
-            }
-
-            val itemsToSend = if (selectedItemIds.isEmpty()) manifest.items else manifest.items.filter { it.id in selectedItemIds }
-            val blobsObj = JSONObject()
-            for (it in itemsToSend) {
-                val bid = it.file?.blobId ?: continue
-                if (!blobsObj.has(bid)) {
-                    val raw = repo.readBlob(bid)
-                    blobsObj.put(bid, MvVaultCrypto.b64Encode(raw))
-                    raw.fill(0)
-                }
-            }
-            val bundle = JSONObject().apply {
-                put("protocol", "MV-DROP-1")
-                put("senderDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-                put("sentAt", Instant.now().toString())
-                put("folders", JSONArray().apply { manifest.folders.forEach { put(it.toJson()) } })
-                put("items", JSONArray().apply { itemsToSend.forEach { put(it.toJson()) } })
-                put("blobs", blobsObj)
-            }
-            val env = MvDropCrypto.encryptEnvelope(key, sid, bundle.toString())
-            val res = JSONObject(httpPost("$base/mv-drop/push", env.toString()))
-            require(res.optBoolean("ok")) { res.optString("error", "Transfer failed") }
-            MvDropCrypto.computeSafetyCode(key, sid) to itemsToSend.size
-        } finally {
-            key.fill(0)
-        }
-    }
-
-    /** Beam directly over Native Bluetooth RFCOMM to another MV Mobile device */
     @SuppressLint("MissingPermission")
     suspend fun pushOverBluetooth(
         device: BluetoothDevice,
@@ -527,7 +574,7 @@ class MvDropEngine(private val repo: VaultRepository) {
     private fun httpGet(url: String): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 8000
+            connectTimeout = 5000
             readTimeout = 30000
         }
         val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
@@ -538,7 +585,7 @@ class MvDropEngine(private val repo: VaultRepository) {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 8000
+            connectTimeout = 5000
             readTimeout = 60000
             setRequestProperty("Content-Type", "application/json")
         }

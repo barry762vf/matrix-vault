@@ -2,6 +2,7 @@ package com.mv.vault.crypto
 
 import android.util.Base64
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import javax.crypto.Cipher
@@ -15,19 +16,35 @@ object MvVaultCrypto {
     private const val PBKDF2_ITERATIONS = 210_000
     private val rng = SecureRandom()
 
+    private val PASSPHRASE_WORDS = listOf(
+        "obsidian", "cipher", "emerald", "matrix", "vector", "quantum",
+        "sentinel", "oracle", "zion", "nebula", "fortress", "prism",
+        "cobalt", "phantom", "signal", "vertex", "protocol", "onyx"
+    )
+
+    fun engineLabel(): String = RustCryptoBridge.engineLabel()
+
     fun randomBytes(len: Int): ByteArray = ByteArray(len).also { rng.nextBytes(it) }
 
     fun deriveKek(password: String, salt: ByteArray): ByteArray {
+        if (RustCryptoBridge.isNativeLoaded) {
+            val out = RustCryptoBridge.nativeDerivePbkdf2(password, salt, PBKDF2_ITERATIONS)
+            if (out.size == 32) return out
+        }
         val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         return factory.generateSecret(spec).encoded
     }
 
     fun encryptAesGcm(key: ByteArray, plaintext: ByteArray, aad: ByteArray? = null): ByteArray {
+        if (RustCryptoBridge.isNativeLoaded) {
+            val out = RustCryptoBridge.nativeEncryptAesGcm(key, plaintext, aad ?: ByteArray(0))
+            if (out.size >= 28) return out
+        }
         val nonce = randomBytes(12)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        if (aad != null) cipher.updateAAD(aad)
+        if (aad != null && aad.isNotEmpty()) cipher.updateAAD(aad)
         val ct = cipher.doFinal(plaintext)
         return ByteArray(12 + ct.size).apply {
             System.arraycopy(nonce, 0, this, 0, 12)
@@ -37,18 +54,34 @@ object MvVaultCrypto {
 
     fun decryptAesGcm(key: ByteArray, framed: ByteArray, aad: ByteArray? = null): ByteArray {
         require(framed.size >= 28) { "Encrypted payload corrupted" }
+        if (RustCryptoBridge.isNativeLoaded) {
+            val out = RustCryptoBridge.nativeDecryptAesGcm(key, framed, aad ?: ByteArray(0))
+            if (out.isNotEmpty()) return out
+            throw IllegalArgumentException("AES-256-GCM authentication failed")
+        }
         val nonce = framed.copyOfRange(0, 12)
         val ct = framed.copyOfRange(12, framed.size)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        if (aad != null) cipher.updateAAD(aad)
+        if (aad != null && aad.isNotEmpty()) cipher.updateAAD(aad)
         return cipher.doFinal(ct)
     }
 
     fun sha256Hex(bytes: ByteArray): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        if (RustCryptoBridge.isNativeLoaded) {
+            val hex = RustCryptoBridge.nativeSha256Hex(bytes)
+            if (hex.length == 64) return hex
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }
     }
+
+    /** Matches PC src/shared/folderPin.ts exactly */
+    fun hashFolderPin(folderId: String, pin: String): String =
+        sha256Hex("MV-FOLDER-PIN:v1:$folderId:${pin.trim()}".toByteArray(Charsets.UTF_8))
+
+    fun verifyFolderPin(folderId: String, pin: String, expectedHash: String): Boolean =
+        hashFolderPin(folderId, pin) == expectedHash
 
     fun b64Encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
     fun b64Decode(str: String): ByteArray = Base64.decode(str, Base64.DEFAULT)
@@ -59,6 +92,15 @@ object MvVaultCrypto {
         return buildString(length) {
             for (b in bytes) append(chars[(b.toInt() and 0xFF) % chars.length])
         }
+    }
+
+    fun generatePassphrase(words: Int = 4): String {
+        val b = randomBytes(words + 1)
+        val picked = (0 until words).map { i ->
+            PASSPHRASE_WORDS[(b[i].toInt() and 0xFF) % PASSPHRASE_WORDS.size]
+        }
+        val num = ((b[words].toInt() and 0xFF) % 90) + 10
+        return "${picked.joinToString("-")}-$num"
     }
 
     fun scorePassword(pwd: String): Pair<Int, String> {
@@ -81,7 +123,6 @@ object MvVaultCrypto {
         return clamped to label
     }
 
-    /** Offline RFC 6238 TOTP (2FA Authenticator) */
     fun generateTotp(secretBase32: String, nowMs: Long = System.currentTimeMillis()): Pair<String, Int>? {
         val clean = secretBase32.uppercase(Locale.US).replace(Regex("[^A-Z2-7]"), "")
         if (clean.length < 8) return null

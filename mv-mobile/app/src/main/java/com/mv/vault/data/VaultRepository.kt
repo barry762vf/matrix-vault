@@ -43,10 +43,10 @@ class VaultRepository(context: Context) {
         slots.put(buildEncryptedSlot(masterPassword, primaryMvk, primaryManifestId, "primary"))
 
         val defaultFolders = listOf(
-            MvFolder("fld-passwords", "Passwords", null, "keys", "#f59e0b", now, now),
-            MvFolder("fld-people", "People", null, "people", "#38bdf8", now, now),
-            MvFolder("fld-docs", "Documents", null, "docs", "#10e87a", now, now),
-            MvFolder("fld-photos", "Photo Books", null, "photos", "#2dd4bf", now, now)
+            MvFolder("fld-passwords", "Passwords", null, "keys", "#f59e0b", null, now, now),
+            MvFolder("fld-people", "People", null, "people", "#38bdf8", null, now, now),
+            MvFolder("fld-docs", "Documents", null, "docs", "#10e87a", null, now, now),
+            MvFolder("fld-photos", "Photo Books", null, "photos", "#2dd4bf", null, now, now)
         )
         val primaryManifest = MvManifest(vaultName.ifBlank { "MV Vault" }, "primary", defaultFolders, emptyList())
         writeEncryptedBlob(primaryMvk, primaryManifestId, primaryManifest.toJson().toString().toByteArray(Charsets.UTF_8))

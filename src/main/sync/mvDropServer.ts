@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
+import { execFile } from 'node:child_process';
 import QRCode from 'qrcode';
 import {
   computePairProof,
@@ -23,6 +24,8 @@ export interface MvDropSessionInfo {
   sessionId: string;
   deviceName: string;
   pairingCode: string;
+  includeCodeInQr: boolean;
+  autoApproveSync: boolean;
   hostIp: string;
   allLocalIps: string[];
   port: number;
@@ -30,6 +33,13 @@ export interface MvDropSessionInfo {
   qrPayload: string;
   expiresAt: string;
   stagedItemCount: number;
+  lastSyncSummary: {
+    peerName: string;
+    safetyCode: string;
+    receivedItems: number;
+    sentItems: number;
+    syncedAt: string;
+  } | null;
   pairedPeer: {
     deviceName: string;
     safetyCode: string;
@@ -60,34 +70,62 @@ interface StoredIncomingOffer {
   bundle: MvDropPayloadBundle;
 }
 
-function getLocalIpv4Addresses(): string[] {
+/**
+ * Smart LAN/Wi-Fi IPv4 selector:
+ * Prioritizes real Wi-Fi / WLAN / Hotspot / physical Ethernet adapters and demotes
+ * VirtualBox (192.168.56.*), VMware (VMnet*), Hyper-V (vEthernet), WSL, Docker, and APIPA (169.254.*).
+ */
+export function getRankedLocalIpv4Addresses(): string[] {
   const nets = os.networkInterfaces();
-  const preferred: string[] = [];
-  const secondary: string[] = [];
+  const scored: Array<{ ip: string; score: number }> = [];
 
   for (const [name, list] of Object.entries(nets)) {
     if (!list) continue;
     for (const addr of list) {
       if (addr.family !== 'IPv4' || addr.internal) continue;
-      if (/vEthernet|VirtualBox|VMware|WSL|Loopback/i.test(name)) {
-        secondary.push(addr.address);
-      } else {
-        preferred.push(addr.address);
+      const ip = addr.address;
+      if (ip.startsWith('169.254.') || ip.startsWith('127.')) continue;
+
+      let score = 50;
+      const lowName = name.toLowerCase();
+
+      // Strongly prefer Wi-Fi / Wireless / Hotspot adapters
+      if (/(wi-?fi|wlan|wireless|hotspot|local area connection\*)/i.test(lowName)) {
+        score += 40;
+      } else if (/^ethernet$/i.test(name.trim()) || /^eth\d/i.test(lowName)) {
+        score += 20;
       }
+
+      // Strongly demote known virtual / hypervisor / VPN adapters
+      if (/(vmware|vmnet|virtualbox|vbox|vethernet|hyper-v|wsl|docker|loopback|tailscale|zerotier|hamachi|radmin|nordlynx|wireguard|openvpn)/i.test(lowName)) {
+        score -= 80;
+      }
+      // VirtualBox Host-Only almost always uses 192.168.56.x even when named "Ethernet 2"
+      if (ip.startsWith('192.168.56.') || ip.startsWith('192.168.145.') || ip.startsWith('192.168.110.')) {
+        score -= 70;
+      }
+      // Standard private home/hotspot ranges get a slight boost
+      if (ip.startsWith('192.168.') || ip.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) {
+        score += 10;
+      }
+
+      scored.push({ ip, score });
     }
   }
-  const all = [...preferred, ...secondary];
-  return all.length > 0 ? all : ['127.0.0.1'];
+
+  scored.sort((a, b) => b.score - a.score);
+  const unique = Array.from(new Set(scored.map((s) => s.ip)));
+  return unique.length > 0 ? unique : ['127.0.0.1'];
 }
 
-function readJsonBody(req: http.IncomingMessage, maxBytes = 150 * 1024 * 1024): Promise<any> {
+function readJsonBody(req: http.IncomingMessage, maxBytes = 200 * 1024 * 1024): Promise<any> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     req.on('data', (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('Transfer exceeds 150 MB single-drop limit'));
+        reject(new Error('Transfer exceeds 200 MB single-sync limit'));
         req.destroy();
         return;
       }
@@ -109,10 +147,13 @@ export class MvDropServer {
   private server: http.Server | null = null;
   private sessionId = '';
   private pairingCode = '';
+  private includeCodeInQr = true;
+  private autoApproveSync = true;
   private sessionSaltBase64 = '';
   private keyPair: MvDropKeyPair | null = null;
   private sessionKey: Buffer | null = null;
   private pairedPeer: { deviceName: string; safetyCode: string; pairedAt: string } | null = null;
+  private lastSyncSummary: MvDropSessionInfo['lastSyncSummary'] = null;
   private failedAttempts = 0;
   private port = 0;
   private hostIp = '127.0.0.1';
@@ -136,6 +177,8 @@ export class MvDropServer {
       sessionId: this.sessionId,
       deviceName: os.hostname() || 'MV-PC',
       pairingCode: this.pairingCode,
+      includeCodeInQr: this.includeCodeInQr,
+      autoApproveSync: this.autoApproveSync,
       hostIp: this.hostIp,
       allLocalIps: this.allLocalIps,
       port: this.port,
@@ -143,6 +186,7 @@ export class MvDropServer {
       qrPayload: this.qrPayload,
       expiresAt: this.expiresAt,
       stagedItemCount: this.stagedBundle?.items.length || 0,
+      lastSyncSummary: this.lastSyncSummary,
       pairedPeer: this.pairedPeer,
     };
   }
@@ -151,23 +195,105 @@ export class MvDropServer {
     return Array.from(this.pendingOffers.values()).map((o) => o.meta);
   }
 
-  public async startSession(): Promise<MvDropSessionInfo> {
+  /**
+   * Attempts to add a Windows Defender Firewall inbound rule for the current MV executable
+   * so phones on the same Wi-Fi/Hotspot can connect effortlessly without manual firewall setup.
+   */
+  public async ensureWindowsFirewallRule(): Promise<{ ok: boolean; message: string }> {
+    if (process.platform !== 'win32') {
+      return { ok: true, message: 'No Windows Firewall rule needed on this OS.' };
+    }
+    const exePath = process.execPath;
+    const ruleName = 'MV Matrix Vault (MV Drop LAN Sync)';
+    return new Promise((resolve) => {
+      const cmd = `netsh advfirewall firewall show rule name="${ruleName}" >nul 2>&1 || netsh advfirewall firewall add rule name="${ruleName}" dir=in action=allow program="${exePath}" enable=yes profile=private,public`;
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `Start-Process cmd.exe -ArgumentList '/c ${cmd.replace(/'/g, "''")}' -Verb RunAs -Wait`,
+        ],
+        (err) => {
+          if (err) {
+            resolve({
+              ok: false,
+              message:
+                'Windows Firewall prompt was canceled. Make sure Wi-Fi is set to Private or allow MV in Windows Defender Firewall.',
+            });
+          } else {
+            resolve({ ok: true, message: 'Windows Firewall rule enabled for MV Drop!' });
+          }
+        }
+      );
+    });
+  }
+
+  private async rebuildQr(): Promise<void> {
+    const deviceName = os.hostname() || 'MV-PC';
+    // v2 compact QR carries ALL ranked LAN IPs so phone races them in parallel & connects automatically!
+    const payloadObj: Record<string, unknown> = {
+      v: 2,
+      h: this.hostIp,
+      ips: this.allLocalIps.slice(0, 6),
+      p: this.port,
+      s: this.sessionId,
+      d: deviceName,
+    };
+    if (this.includeCodeInQr) {
+      payloadObj.c = this.pairingCode;
+    }
+    this.qrPayload = JSON.stringify(payloadObj);
+    this.qrSvgDataUrl = await QRCode.toDataURL(this.qrPayload, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 240,
+      color: { dark: '#10e87a', light: '#07110d' },
+    });
+  }
+
+  public async setQrOptions(opts: {
+    includeCodeInQr?: boolean;
+    autoApproveSync?: boolean;
+    preferredIp?: string;
+  }): Promise<MvDropSessionInfo | null> {
+    if (!this.server) return null;
+    if (typeof opts.includeCodeInQr === 'boolean') this.includeCodeInQr = opts.includeCodeInQr;
+    if (typeof opts.autoApproveSync === 'boolean') this.autoApproveSync = opts.autoApproveSync;
+    if (opts.preferredIp && this.allLocalIps.includes(opts.preferredIp)) {
+      this.hostIp = opts.preferredIp;
+      this.allLocalIps = [
+        opts.preferredIp,
+        ...this.allLocalIps.filter((ip) => ip !== opts.preferredIp),
+      ];
+    }
+    await this.rebuildQr();
+    return this.getStatus();
+  }
+
+  public async startSession(options?: {
+    includeCodeInQr?: boolean;
+    autoApproveSync?: boolean;
+  }): Promise<MvDropSessionInfo> {
     this.stopSession();
     if (!this.vaultManager.isUnlocked()) {
       throw new Error('Unlock your vault before starting MV Drop.');
     }
 
+    this.includeCodeInQr = options?.includeCodeInQr ?? true;
+    this.autoApproveSync = options?.autoApproveSync ?? true;
     this.sessionId = crypto.randomBytes(12).toString('hex');
     this.pairingCode = generatePrivatePairingCode();
     this.sessionSaltBase64 = crypto.randomBytes(16).toString('base64');
     this.keyPair = generateEphemeralEcdhKeyPair();
     this.sessionKey = null;
     this.pairedPeer = null;
+    this.lastSyncSummary = null;
     this.failedAttempts = 0;
     this.stagedBundle = null;
 
     const deviceName = os.hostname() || 'MV-PC';
-    this.allLocalIps = getLocalIpv4Addresses();
+    this.allLocalIps = getRankedLocalIpv4Addresses();
     this.hostIp = this.allLocalIps[0];
 
     this.server = http.createServer(async (req, res) => {
@@ -181,10 +307,16 @@ export class MvDropServer {
       }
 
       try {
+        if (req.method === 'GET' && req.url === '/mv-drop/ping') {
+          res.end(JSON.stringify({ ok: true, protocol: 'MV-DROP-2', sessionId: this.sessionId }));
+          return;
+        }
+
         if (req.method === 'GET' && req.url === '/mv-drop/hello') {
           res.end(
             JSON.stringify({
               protocol: 'MV-DROP-1',
+              capabilities: ['sync-v2', 'push', 'pull'],
               sessionId: this.sessionId,
               deviceName,
               hostPubSpkiBase64: this.keyPair!.publicKeySpkiBase64,
@@ -248,6 +380,82 @@ export class MvDropServer {
           return;
         }
 
+        // TRUE BIDIRECTIONAL AUTO-SYNC: Phone sends its encrypted vault snapshot ->
+        // PC merges missing/newer items from Phone -> PC replies with missing/newer items from PC!
+        if (req.method === 'POST' && req.url === '/mv-drop/sync') {
+          if (!this.sessionKey || !this.pairedPeer) {
+            res.statusCode = 403;
+            res.end(JSON.stringify({ error: 'Device must pair with Private Code first' }));
+            return;
+          }
+          const envelope = (await readJsonBody(req)) as MvDropEncryptedEnvelope;
+          const phoneBundle = decryptDropBundle(this.sessionKey, envelope);
+
+          const phoneItemIds = new Map<string, string>();
+          for (const pit of phoneBundle.items || []) {
+            phoneItemIds.set(pit.id, pit.updatedAt || '');
+          }
+
+          // 1. Merge Phone -> PC (preserving original IDs so future syncs deduplicate cleanly!)
+          const receivedCount = await this.mergeBundleIntoVault(phoneBundle);
+
+          // 2. Build PC -> Phone delta (all active PC folders + all active PC items missing or newer on Phone)
+          const manifest = this.vaultManager.getManifest();
+          const activeFolders = manifest.folders.filter((f) => !f.deletedAt);
+          const pcItemsForPhone = manifest.items.filter((it) => {
+            if (it.deletedAt) return false;
+            const phoneUpdated = phoneItemIds.get(it.id);
+            if (!phoneUpdated) return true;
+            return (it.updatedAt || '') > phoneUpdated;
+          });
+
+          const blobs: Record<string, string> = {};
+          for (const it of pcItemsForPhone) {
+            if (it.kind === 'file' && it.file?.blobId && !blobs[it.file.blobId]) {
+              // Keep single auto-sync responsive (skip >25MB huge videos in instant sync; user can send selectively)
+              if ((it.file.size || 0) <= 25 * 1024 * 1024) {
+                const buf = await this.vaultManager.readBlobBuffer(it.file.blobId);
+                blobs[it.file.blobId] = buf.toString('base64');
+                buf.fill(0);
+              }
+            }
+            if (
+              it.kind === 'person' &&
+              it.person?.avatarBlobId &&
+              !blobs[it.person.avatarBlobId]
+            ) {
+              const buf = await this.vaultManager.readBlobBuffer(it.person.avatarBlobId);
+              blobs[it.person.avatarBlobId] = buf.toString('base64');
+              buf.fill(0);
+            }
+          }
+
+          const replyBundle: MvDropPayloadBundle = {
+            protocol: 'MV-DROP-1',
+            senderDeviceName: deviceName,
+            sentAt: new Date().toISOString(),
+            folders: activeFolders,
+            items: pcItemsForPhone,
+            blobs,
+          };
+
+          const replyEnvelope = encryptDropBundle(this.sessionKey, this.sessionId, replyBundle);
+          this.lastSyncSummary = {
+            peerName: phoneBundle.senderDeviceName || this.pairedPeer.deviceName,
+            safetyCode: this.pairedPeer.safetyCode,
+            receivedItems: receivedCount,
+            sentItems: pcItemsForPhone.length,
+            syncedAt: new Date().toISOString(),
+          };
+          this.onEvent('mv-drop:synced', {
+            ...this.lastSyncSummary,
+            manifest: this.vaultManager.getManifest(),
+          });
+
+          res.end(JSON.stringify(replyEnvelope));
+          return;
+        }
+
         if (req.method === 'POST' && req.url === '/mv-drop/push') {
           if (!this.sessionKey || !this.pairedPeer) {
             res.statusCode = 403;
@@ -296,16 +504,23 @@ export class MvDropServer {
             res.end(JSON.stringify({ error: 'Device must pair with Private Code first' }));
             return;
           }
-          if (!this.stagedBundle) {
-            res.statusCode = 404;
-            res.end(JSON.stringify({ error: 'No items staged for transfer on PC' }));
-            return;
-          }
-          const envelope = encryptDropBundle(this.sessionKey, this.sessionId, this.stagedBundle);
+          const bundleToSend =
+            this.stagedBundle ||
+            (await this.buildBundleFromVault(
+              this.vaultManager
+                .getManifest()
+                .items.filter((i) => !i.deletedAt)
+                .map((i) => i.id),
+              this.vaultManager
+                .getManifest()
+                .folders.filter((f) => !f.deletedAt)
+                .map((f) => f.id)
+            ));
+          const envelope = encryptDropBundle(this.sessionKey, this.sessionId, bundleToSend);
           res.end(JSON.stringify(envelope));
           this.onEvent('mv-drop:pulled', {
             peer: this.pairedPeer.deviceName,
-            count: this.stagedBundle.items.length,
+            count: bundleToSend.items.length,
           });
           return;
         }
@@ -327,31 +542,84 @@ export class MvDropServer {
 
     const address = this.server.address();
     this.port = typeof address === 'object' && address ? address.port : 0;
+    await this.rebuildQr();
 
-    // QR carries endpoint discovery ONLY — Private Pairing Code stays out-of-band!
-    this.qrPayload = JSON.stringify({
-      v: 1,
-      h: this.hostIp,
-      ips: this.allLocalIps,
-      p: this.port,
-      s: this.sessionId,
-      d: deviceName,
-    });
-    this.qrSvgDataUrl = await QRCode.toDataURL(this.qrPayload, {
-      errorCorrectionLevel: 'M',
-      margin: 2,
-      width: 220,
-      color: { dark: '#10e87a', light: '#07110d' },
-    });
-
-    const expDate = new Date(Date.now() + 10 * 60 * 1000);
+    const expDate = new Date(Date.now() + 15 * 60 * 1000);
     this.expiresAt = expDate.toISOString();
     this.expiryTimer = setTimeout(() => {
       this.stopSession();
       this.onEvent('mv-drop:expired');
-    }, 10 * 60 * 1000);
+    }, 15 * 60 * 1000);
 
     return this.getStatus()!;
+  }
+
+  /** Idempotent LWW (last-write-wins) merge by item.id + updatedAt so repeated Auto-Syncs never duplicate! */
+  private async mergeBundleIntoVault(bundle: MvDropPayloadBundle): Promise<number> {
+    if (!this.vaultManager.isUnlocked()) throw new Error('Vault is locked');
+    const manifest = this.vaultManager.getManifest();
+    const now = new Date().toISOString();
+    let changedCount = 0;
+
+    const existingFolderMap = new Map(manifest.folders.map((f) => [f.id, f]));
+    for (const f of bundle.folders || []) {
+      if (!existingFolderMap.has(f.id)) {
+        manifest.folders.push({
+          ...f,
+          createdAt: f.createdAt || now,
+          updatedAt: f.updatedAt || now,
+          deletedAt: null,
+        });
+        existingFolderMap.set(f.id, f);
+      }
+    }
+
+    const existingItemIndex = new Map(manifest.items.map((it, idx) => [it.id, idx]));
+    for (const incoming of bundle.items || []) {
+      const idx = existingItemIndex.get(incoming.id);
+      if (idx !== undefined) {
+        const cur = manifest.items[idx];
+        if ((incoming.updatedAt || '') <= (cur.updatedAt || '')) {
+          continue; // PC copy is same or newer
+        }
+      }
+
+      const nextItem: VaultItem = { ...incoming, deletedAt: null };
+      if (nextItem.kind === 'file' && nextItem.file && bundle.blobs?.[nextItem.file.blobId]) {
+        const raw = Buffer.from(bundle.blobs[nextItem.file.blobId], 'base64');
+        const saved = await this.vaultManager.storeRawBufferAsBlob(raw);
+        raw.fill(0);
+        nextItem.file = {
+          ...nextItem.file,
+          blobId: saved.blobId,
+          size: saved.size,
+          sha256: saved.sha256,
+        };
+      }
+      if (
+        nextItem.kind === 'person' &&
+        nextItem.person?.avatarBlobId &&
+        bundle.blobs?.[nextItem.person.avatarBlobId]
+      ) {
+        const raw = Buffer.from(bundle.blobs[nextItem.person.avatarBlobId], 'base64');
+        const saved = await this.vaultManager.storeRawBufferAsBlob(raw);
+        raw.fill(0);
+        nextItem.person = { ...nextItem.person, avatarBlobId: saved.blobId };
+      }
+
+      if (idx !== undefined) {
+        manifest.items[idx] = nextItem;
+      } else {
+        manifest.items.unshift(nextItem);
+        existingItemIndex.set(nextItem.id, 0);
+      }
+      changedCount += 1;
+    }
+
+    if (changedCount > 0 || (bundle.folders?.length || 0) > 0) {
+      await this.vaultManager.saveManifest(manifest);
+    }
+    return changedCount;
   }
 
   public async stageItemsForPhonePull(
@@ -547,7 +815,6 @@ export class MvDropServer {
     const manifest = this.vaultManager.getManifest();
     const folderIdSet = new Set(folderIds);
 
-    // Include descendant folders automatically
     let grew = true;
     while (grew) {
       grew = false;

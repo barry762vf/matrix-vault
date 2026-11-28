@@ -6,6 +6,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,14 +19,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import com.mv.vault.data.MvFilePayload
 import com.mv.vault.data.MvItem
 import com.mv.vault.data.VaultRepository
 import com.mv.vault.sync.MvDropEngine
 import com.mv.vault.ui.MvMobileApp
-import com.mv.vault.ui.MvTheme
 import java.time.Instant
 import java.util.UUID
 
@@ -34,12 +36,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var dropEngine: MvDropEngine
 
     private var screenShieldEnabled by mutableStateOf(true)
+    private var autoLockOnLeave by mutableStateOf(true)
+    private var hasCameraPermission by mutableStateOf(false)
+    private var lockSignal by mutableIntStateOf(0)
     private var importedItemState by mutableStateOf<MvItem?>(null)
+    private var suppressNextBackgroundLock = false
+
     private val clipHandler = Handler(Looper.getMainLooper())
     private var clipClearRunnable: Runnable? = null
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            suppressNextBackgroundLock = false
             if (uri == null || !repo.isUnlocked()) return@registerForActivityResult
             try {
                 var displayName = "imported_file"
@@ -65,17 +73,22 @@ class MainActivity : ComponentActivity() {
                     updatedAt = now,
                     file = MvFilePayload(blobId, displayName, ext, mime, size, sha)
                 )
-            } catch (_: Exception) {
-                // Ignore read cancellation
-            }
+            } catch (_: Exception) {}
+        }
+
+    private val cameraPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            suppressNextBackgroundLock = false
+            hasCameraPermission = granted
         }
 
     private val btPermLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            suppressNextBackgroundLock = false
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Enable Anti-Screenshot & Anti-AI Screen Shield by default
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
@@ -83,8 +96,12 @@ class MainActivity : ComponentActivity() {
 
         repo = VaultRepository(applicationContext)
         dropEngine = MvDropEngine(repo)
+        hasCameraPermission = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            suppressNextBackgroundLock = true
             btPermLauncher.launch(
                 arrayOf(
                     Manifest.permission.BLUETOOTH_CONNECT,
@@ -95,34 +112,66 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MvTheme {
-                MvMobileApp(
-                    repo = repo,
-                    dropEngine = dropEngine,
-                    screenShieldEnabled = screenShieldEnabled,
-                    onToggleScreenShield = { enable ->
-                        screenShieldEnabled = enable
-                        if (enable) {
-                            window.setFlags(
-                                WindowManager.LayoutParams.FLAG_SECURE,
-                                WindowManager.LayoutParams.FLAG_SECURE
-                            )
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                        }
-                    },
-                    onCopySensitive = { secret, label -> copySensitiveWithAutoWipe(secret, label) },
-                    onPickFileToImport = { filePickerLauncher.launch(arrayOf("*/*")) },
-                    onOpenUrl = { url ->
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        } catch (_: Exception) {}
-                    },
-                    externalImportedItem = importedItemState,
-                    onExternalImportConsumed = { importedItemState = null }
-                )
-            }
+            MvMobileApp(
+                repo = repo,
+                dropEngine = dropEngine,
+                lockSignal = lockSignal,
+                screenShieldEnabled = screenShieldEnabled,
+                autoLockOnLeave = autoLockOnLeave,
+                onToggleScreenShield = { enable ->
+                    screenShieldEnabled = enable
+                    if (enable) {
+                        window.setFlags(
+                            WindowManager.LayoutParams.FLAG_SECURE,
+                            WindowManager.LayoutParams.FLAG_SECURE
+                        )
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                },
+                onToggleAutoLockOnLeave = { autoLockOnLeave = it },
+                onCopySensitive = { secret, label -> copySensitiveWithAutoWipe(secret, label) },
+                onPickFileToImport = {
+                    suppressNextBackgroundLock = true
+                    filePickerLauncher.launch(arrayOf("*/*"))
+                },
+                onRequestCameraPermission = {
+                    suppressNextBackgroundLock = true
+                    cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                },
+                hasCameraPermission = hasCameraPermission,
+                onOpenUrl = { url ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Exception) {}
+                },
+                externalImportedItem = importedItemState,
+                onExternalImportConsumed = { importedItemState = null }
+            )
         }
+    }
+
+    /** Instant Zero-Knowledge Auto-Lock whenever someone leaves MV Mobile or locks the screen! */
+    override fun onStop() {
+        super.onStop()
+        if (autoLockOnLeave && !suppressNextBackgroundLock && !isChangingConfigurations && repo.isUnlocked()) {
+            dropEngine.stopHostSession()
+            repo.lock()
+            clearClipboardImmediate()
+            lockSignal++
+        }
+    }
+
+    private fun clearClipboardImmediate() {
+        clipClearRunnable?.let { clipHandler.removeCallbacks(it) }
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                cm.clearPrimaryClip()
+            } else {
+                cm.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        } catch (_: Exception) {}
     }
 
     private fun copySensitiveWithAutoWipe(secret: String, label: String) {
@@ -136,15 +185,7 @@ class MainActivity : ComponentActivity() {
         }
         cm.setPrimaryClip(clip)
         clipClearRunnable?.let { clipHandler.removeCallbacks(it) }
-        val r = Runnable {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    cm.clearPrimaryClip()
-                } else {
-                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
-                }
-            } catch (_: Exception) { }
-        }
+        val r = Runnable { clearClipboardImmediate() }
         clipClearRunnable = r
         clipHandler.postDelayed(r, 20_000L)
     }

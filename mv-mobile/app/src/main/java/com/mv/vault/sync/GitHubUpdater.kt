@@ -23,7 +23,7 @@ data class MobileUpdateInfo(
  */
 object GitHubUpdater {
     const val REPO = "barry762vf/matrix-vault"
-    const val CURRENT_VERSION = "1.0.0"
+    const val CURRENT_VERSION = "1.1.0"
 
     suspend fun checkLatestRelease(): MobileUpdateInfo = withContext(Dispatchers.IO) {
         val conn = (URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection).apply {

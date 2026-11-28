@@ -1,5 +1,5 @@
 export const MV_GITHUB_REPO = 'barry762vf/matrix-vault';
-export const MV_CURRENT_VERSION = '1.0.0';
+export const MV_CURRENT_VERSION = '1.1.0';
 
 export interface GitHubUpdateCheckResult {
   currentVersion: string;

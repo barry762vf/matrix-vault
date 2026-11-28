@@ -552,7 +552,19 @@ function registerIpcHandlers(): void {
     clearSensitiveClipboard(true);
   });
 
-  ipcMain.handle('mv:dropStartSession', () => mvDropServer.startSession());
+  ipcMain.handle(
+    'mv:dropStartSession',
+    (_evt, options?: { includeCodeInQr?: boolean; autoApproveSync?: boolean }) =>
+      mvDropServer.startSession(options)
+  );
+  ipcMain.handle(
+    'mv:dropSetOptions',
+    (
+      _evt,
+      options: { includeCodeInQr?: boolean; autoApproveSync?: boolean; preferredIp?: string }
+    ) => mvDropServer.setQrOptions(options)
+  );
+  ipcMain.handle('mv:dropEnsureFirewall', () => mvDropServer.ensureWindowsFirewallRule());
   ipcMain.handle('mv:dropStopSession', () => mvDropServer.stopSession());
   ipcMain.handle('mv:dropGetStatus', () => mvDropServer.getStatus());
   ipcMain.handle('mv:dropListIncoming', () => mvDropServer.listPendingOffers());

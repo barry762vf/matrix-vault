@@ -1,6 +1,6 @@
 {
   "name": "mv-vault",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MV — Zero-Knowledge Pixel-Art Matrix Encrypted Personal Vault & Physical Artifact Knowledge Archive",
   "private": true,
   "main": "dist-electron/main.cjs",

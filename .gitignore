@@ -13,6 +13,9 @@ release/
 *.mvbackup
 *.mvb
 
+# Rust build artifacts
+mv-core-rs/target/
+
 # Android / Gradle build & machine-local SDK paths
 mv-mobile/.gradle/
 mv-mobile/local.properties

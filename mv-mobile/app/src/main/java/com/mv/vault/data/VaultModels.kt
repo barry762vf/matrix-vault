@@ -9,6 +9,7 @@ data class MvFolder(
     val parentId: String? = null,
     val icon: String = "folder",
     val color: String = "#10e87a",
+    val pinHash: String? = null,
     val createdAt: String,
     val updatedAt: String
 ) {
@@ -18,6 +19,7 @@ data class MvFolder(
         if (parentId != null) put("parentId", parentId) else put("parentId", JSONObject.NULL)
         put("icon", icon)
         put("color", color)
+        if (!pinHash.isNullOrBlank()) put("pinHash", pinHash)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
     }
@@ -29,6 +31,7 @@ data class MvFolder(
             parentId = if (o.isNull("parentId")) null else o.optString("parentId").ifEmpty { null },
             icon = o.optString("icon", "folder"),
             color = o.optString("color", "#10e87a"),
+            pinHash = if (o.isNull("pinHash")) null else o.optString("pinHash").ifEmpty { null },
             createdAt = o.optString("createdAt"),
             updatedAt = o.optString("updatedAt")
         )

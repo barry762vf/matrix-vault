@@ -73,8 +73,12 @@ object MvDropCrypto {
         return derived
     }
 
-    /** RFC 5869 HKDF-SHA256 */
+    /** RFC 5869 HKDF-SHA256 — backed by Native Rust Core when loaded */
     private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, outLen: Int): ByteArray {
+        if (RustCryptoBridge.isNativeLoaded) {
+            val nativeOut = RustCryptoBridge.nativeHkdfSha256(ikm, salt, info, outLen)
+            if (nativeOut.size == outLen) return nativeOut
+        }
         val effectiveSalt = if (salt.isEmpty()) ByteArray(32) else salt
         val prk = hmacSha256(effectiveSalt, ikm)
         val result = ByteArray(outLen)
@@ -98,6 +102,10 @@ object MvDropCrypto {
     }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
+        if (RustCryptoBridge.isNativeLoaded) {
+            val nativeOut = RustCryptoBridge.nativeHmacSha256(key, data)
+            if (nativeOut.size == 32) return nativeOut
+        }
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
         return mac.doFinal(data)

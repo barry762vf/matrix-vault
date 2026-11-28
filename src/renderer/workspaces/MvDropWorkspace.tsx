@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bluetooth,
   Check,
   CheckCircle2,
@@ -9,9 +10,11 @@ import {
   KeyRound,
   Lock,
   Power,
+  QrCode,
   Radio,
   RefreshCw,
   Send,
+  Shield,
   ShieldCheck,
   Smartphone,
   Users,
@@ -46,8 +49,8 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
   const activeFolders = useMemo(() => folders.filter((f) => !f.deletedAt), [folders]);
   const activeItems = useMemo(() => items.filter((i) => !i.deletedAt), [items]);
 
-  const [tab, setTab] = useState<'receive' | 'send'>(
-    preselectedItemIds.length > 0 || preselectedFolderIds.length > 0 ? 'send' : 'receive'
+  const [tab, setTab] = useState<'sync' | 'send'>(
+    preselectedItemIds.length > 0 || preselectedFolderIds.length > 0 ? 'send' : 'sync'
   );
   const [sessionInfo, setSessionInfo] = useState<MvDropSessionInfo | null>(null);
   const [incoming, setIncoming] = useState<IncomingDropOffer[]>([]);
@@ -78,11 +81,25 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
 
   useEffect(() => {
     refreshState();
-    const off = window.mvApi.onMvDropEvent((evt) => {
+    const off = window.mvApi.onMvDropEvent((evt, payload) => {
       refreshState();
       if (evt === 'mv-drop:paired') {
         retroSfx.success();
-        onToast('Phone cryptographically paired via Private Code');
+        onToast('Phone cryptographically paired via QR + ECDH P-256');
+      } else if (evt === 'mv-drop:synced') {
+        retroSfx.success();
+        const data = payload as {
+          peerName?: string;
+          receivedItems?: number;
+          sentItems?: number;
+          manifest?: VaultManifest;
+        };
+        if (data?.manifest) {
+          onManifestUpdated(data.manifest);
+        }
+        onToast(
+          `Auto-Synced with ${data?.peerName || 'Phone'}: received ${data?.receivedItems || 0}, sent ${data?.sentItems || 0}`
+        );
       } else if (evt === 'mv-drop:incoming') {
         retroSfx.clipSnap();
         onToast('Incoming encrypted MV Drop awaiting your approval');
@@ -90,19 +107,22 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
         retroSfx.success();
         onToast('Phone pulled encrypted bundle successfully');
       } else if (evt === 'mv-drop:expired') {
-        onToast('MV Drop session expired and wiped from RAM');
+        onToast('MV Drop session expired and keys zeroed');
       }
     });
     return () => off();
-  }, [refreshState, onToast]);
+  }, [refreshState, onManifestUpdated, onToast]);
 
   const handleStartSession = async () => {
     setBusy(true);
     try {
-      const info = await window.mvApi.mvDropStartSession();
+      const info = await window.mvApi.mvDropStartSession({
+        includeCodeInQr: sessionInfo?.includeCodeInQr ?? true,
+        autoApproveSync: true,
+      });
       setSessionInfo(info);
       retroSfx.success();
-      onToast('MV Drop Radar active — Private Code generated');
+      onToast('MV Drop QR Sync active — scan with MV Mobile');
     } catch (err) {
       retroSfx.error();
       onToast(err instanceof Error ? err.message : 'Could not start MV Drop');
@@ -116,7 +136,31 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
     setSessionInfo(null);
     setIncoming([]);
     retroSfx.lock();
-    onToast('MV Drop session closed and keys zeroed');
+    onToast('MV Drop stopped and RAM keys zeroed');
+  };
+
+  const handleToggleCodeInQr = async () => {
+    if (!sessionInfo) return;
+    const updated = await window.mvApi.mvDropSetOptions({
+      includeCodeInQr: !sessionInfo.includeCodeInQr,
+    });
+    if (updated) setSessionInfo(updated);
+  };
+
+  const handleSelectIp = async (ip: string) => {
+    const updated = await window.mvApi.mvDropSetOptions({ preferredIp: ip });
+    if (updated) setSessionInfo(updated);
+  };
+
+  const handleAllowFirewall = async () => {
+    setBusy(true);
+    try {
+      const res = await window.mvApi.mvDropEnsureFirewall();
+      setSendStatus(res.message);
+      onToast(res.message);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleAcceptOffer = async (offerId: string) => {
@@ -181,7 +225,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
       if (sendMode === 'stage') {
         let info = sessionInfo;
         if (!info) {
-          info = await window.mvApi.mvDropStartSession();
+          info = await window.mvApi.mvDropStartSession({ includeCodeInQr: true });
           setSessionInfo(info);
         }
         const staged = await window.mvApi.mvDropStageItems({
@@ -191,9 +235,9 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
         await refreshState();
         retroSfx.success();
         setSendStatus(
-          `Ready for Phone! Open MV Mobile -> MV Drop -> Scan QR or enter ${info.hostIp}:${info.port} + Private Code ${info.pairingCode} (${staged.itemCount} items, ${formatBytes(staged.totalBytes)})`
+          `Staged ${staged.itemCount} encrypted item(s) (${formatBytes(staged.totalBytes)}) — scan this QR in MV Mobile!`
         );
-        setTab('receive');
+        setTab('sync');
       } else {
         if (!peerHost.trim() || !peerPort.trim() || !peerCode.trim()) {
           onToast('Enter your phone IP, Port, and Private Pairing Code');
@@ -228,21 +272,21 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
       <section className="relative mv-glass mv-matrix-rim p-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
           <div className="w-12 h-12 rounded-2xl bg-[color-mix(in_srgb,var(--mv-primary)_16%,transparent)] border border-[var(--mv-primary)]/40 text-[var(--mv-primary)] flex items-center justify-center shrink-0">
-            <Radio size={24} className={sessionInfo ? 'mv-pulse-dot' : ''} />
+            <QrCode size={24} className={sessionInfo ? 'mv-pulse-dot' : ''} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
               <h1 className="mv-font-display text-xl font-bold text-white m-0">
-                MV Drop — Private Encrypted QuickShare
+                MV Drop — 1-Scan QR Auto-Sync
               </h1>
               <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
-                ECDH P-256 · AES-256-GCM
+                ECDH P-256 · AES-256-GCM · Bidirectional
               </span>
             </div>
             <p className="text-xs text-[var(--mv-text-muted)] mt-1 max-w-2xl">
-              Beam files, folders, photos, passwords, contacts, and notes directly between your PC
-              and MV Mobile over local Wi-Fi, Hotspot, or Bluetooth Tether — authenticated by a
-              one-time Private Pairing Code. Zero internet, zero cloud servers.
+              Point your phone camera at the QR code in MV Mobile to automatically synchronize
+              passwords, people, notes, folders, and files in BOTH directions — 100% offline over
+              Wi-Fi, Hotspot, or Bluetooth Tether.
             </p>
           </div>
         </div>
@@ -250,12 +294,12 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex rounded-xl border border-[var(--mv-border)] bg-black/40 p-1">
             <button
-              onClick={() => setTab('receive')}
+              onClick={() => setTab('sync')}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                tab === 'receive' ? 'bg-white/10 text-white' : 'text-[var(--mv-text-muted)] hover:text-white'
+                tab === 'sync' ? 'bg-white/10 text-white' : 'text-[var(--mv-text-muted)] hover:text-white'
               }`}
             >
-              Pair &amp; Receive {incoming.length > 0 ? `(${incoming.length})` : ''}
+              QR Auto-Sync {incoming.length > 0 ? `(${incoming.length})` : ''}
             </button>
             <button
               onClick={() => setTab('send')}
@@ -263,7 +307,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                 tab === 'send' ? 'bg-white/10 text-white' : 'text-[var(--mv-text-muted)] hover:text-white'
               }`}
             >
-              Send to Phone
+              Selective Send
             </button>
           </div>
         </div>
@@ -281,25 +325,33 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
         </div>
       )}
 
-      {/* TAB 1: PAIR & RECEIVE */}
-      {tab === 'receive' && (
+      {/* TAB 1: 1-SCAN QR BIDIRECTIONAL AUTO-SYNC */}
+      {tab === 'sync' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* LEFT: RADAR & PRIVATE PAIRING CODE */}
+          {/* LEFT: QR CODE & AUTO-SYNC BRIDGE */}
           <div className="lg:col-span-7 relative mv-glass mv-matrix-rim p-6 space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
                 <Smartphone size={16} className="text-[var(--mv-primary)]" />
-                Encrypted Device Bridge
+                Live QR Auto-Sync Bridge
               </div>
               {sessionInfo ? (
                 <div className="flex items-center gap-2">
                   <button
                     className="mv-btn py-1.5 px-3 text-xs"
+                    onClick={handleAllowFirewall}
+                    disabled={busy}
+                    title="Allow MV Drop through Windows Defender Firewall so your phone connects reliably"
+                  >
+                    <Shield size={13} className="text-sky-400" /> Allow Firewall
+                  </button>
+                  <button
+                    className="mv-btn py-1.5 px-3 text-xs"
                     onClick={handleStartSession}
                     disabled={busy}
-                    title="Rotate Private Code & ECDH Key"
+                    title="Generate fresh QR + ECDH key"
                   >
-                    <RefreshCw size={13} /> Rotate Code
+                    <RefreshCw size={13} /> Rotate
                   </button>
                   <button
                     className="mv-btn mv-btn-danger py-1.5 px-3 text-xs"
@@ -314,7 +366,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                   onClick={handleStartSession}
                   disabled={busy}
                 >
-                  <Radio size={14} /> Start MV Drop Radar
+                  <QrCode size={14} /> Start QR Auto-Sync
                 </button>
               )}
             </div>
@@ -322,50 +374,53 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
             {!sessionInfo ? (
               <div className="py-12 px-6 rounded-2xl border border-dashed border-[var(--mv-border)] bg-black/25 flex flex-col items-center text-center gap-3">
                 <div className="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-[var(--mv-primary)]">
-                  <Bluetooth size={28} />
+                  <QrCode size={28} />
                 </div>
                 <div className="mv-font-display text-base font-bold text-white">
-                  Radar is Offline
+                  Instant 1-Scan Phone Sync
                 </div>
-                <p className="text-xs text-[var(--mv-text-muted)] max-w-sm">
-                  Start MV Drop to generate a fresh ephemeral ECDH-256 keypair, scannable QR code,
-                  and one-time 8-character Private Pairing Code for your phone.
+                <p className="text-xs text-[var(--mv-text-muted)] max-w-md">
+                  Click <strong>Start QR Auto-Sync</strong>, then open <strong>MV Mobile → MV Drop → Scan PC QR</strong>.
+                  Your phone will automatically discover your Wi-Fi IP, authenticate via ECDH P-256,
+                  and sync both devices in one tap.
                 </p>
                 <div className="flex flex-wrap justify-center gap-2 pt-2 text-[11px] text-[var(--mv-text-muted)]">
                   <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Wifi size={12} className="text-emerald-400" /> Local Wi-Fi / Hotspot
+                    <Wifi size={12} className="text-emerald-400" /> Auto Wi-Fi IP Detection
                   </span>
                   <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Bluetooth size={12} className="text-sky-400" /> Bluetooth PAN / Tether
+                    <ArrowLeftRight size={12} className="text-sky-400" /> Two-Way Auto-Sync
                   </span>
                   <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Lock size={12} className="text-amber-400" /> Zero-Knowledge E2EE
+                    <Lock size={12} className="text-amber-400" /> Rust AES-256-GCM Core
                   </span>
                 </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
                 {/* QR Code Card */}
-                <div className="md:col-span-5 flex flex-col items-center justify-center p-4 rounded-2xl bg-[#07110d] border border-[var(--mv-primary)]/35">
+                <div className="md:col-span-5 flex flex-col items-center justify-center p-4 rounded-2xl bg-[#07110d] border border-[var(--mv-primary)]/45 shadow-[0_0_30px_rgba(16,232,122,0.12)]">
                   <img
                     src={sessionInfo.qrSvgDataUrl}
                     alt="MV Drop QR"
-                    className="w-44 h-44 rounded-xl"
+                    className="w-48 h-48 rounded-xl"
                   />
-                  <div className="text-[11px] font-mono text-[var(--mv-text-muted)] mt-2.5 text-center">
+                  <div className="text-[11px] font-mono text-white mt-2.5 text-center">
                     {sessionInfo.hostIp}:{sessionInfo.port}
                   </div>
-                  <div className="text-[10px] text-emerald-400/80 mt-0.5 text-center">
-                    QR shares address only — Code required!
+                  <div className="text-[10px] text-emerald-400 mt-0.5 text-center">
+                    {sessionInfo.includeCodeInQr
+                      ? '1-Scan Auto-Sync QR (Code embedded)'
+                      : '2-Factor QR (Manual Private Code required)'}
                   </div>
                 </div>
 
-                {/* Private Code + Paired Peer */}
-                <div className="md:col-span-7 space-y-4">
+                {/* Private Code + Adapter Selector + Last Sync */}
+                <div className="md:col-span-7 space-y-3.5">
                   <div className="p-4 rounded-2xl bg-black/45 border border-[var(--mv-primary)]/45 space-y-2">
                     <div className="flex items-center justify-between text-[11px] text-[var(--mv-text-muted)]">
                       <span className="uppercase tracking-wider font-semibold">
-                        One-Time Private Pairing Code
+                        Private Pairing Code
                       </span>
                       <button
                         className="text-[var(--mv-primary)] hover:underline inline-flex items-center gap-1"
@@ -377,23 +432,55 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     <div className="font-mono text-3xl font-bold tracking-[0.22em] text-[var(--mv-primary-bright)] mv-glow-text select-all">
                       {sessionInfo.pairingCode}
                     </div>
-                    <p className="text-[11px] text-[var(--mv-text-muted)]">
-                      Enter this private code on MV Mobile to mathematically derive the AES-256-GCM
-                      tunnel key. Auto-expires in 10 minutes.
-                    </p>
+                    <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[var(--mv-text-muted)] cursor-pointer">
+                      <span>Embed code in QR for instant 1-scan sync</span>
+                      <button
+                        type="button"
+                        className="mv-switch"
+                        data-checked={sessionInfo.includeCodeInQr}
+                        onClick={handleToggleCodeInQr}
+                      >
+                        <span className="mv-switch-thumb" />
+                      </button>
+                    </label>
                   </div>
 
-                  {sessionInfo.stagedItemCount > 0 && (
-                    <div className="p-3 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs text-emerald-200 flex items-center justify-between">
-                      <span>
-                        <strong>{sessionInfo.stagedItemCount}</strong> encrypted item(s) staged for
-                        phone pull
-                      </span>
-                      <CheckCircle2 size={15} className="text-emerald-400" />
+                  {/* Smart IP Selector (if PC has multiple adapters) */}
+                  {sessionInfo.allLocalIps.length > 1 && (
+                    <div className="flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl bg-black/35 border border-white/10">
+                      <span className="text-[var(--mv-text-muted)]">Active Wi-Fi IP:</span>
+                      <select
+                        className="mv-input py-1 px-2 text-xs font-mono"
+                        value={sessionInfo.hostIp}
+                        onChange={(e) => handleSelectIp(e.target.value)}
+                      >
+                        {sessionInfo.allLocalIps.map((ip, i) => (
+                          <option key={ip} value={ip}>
+                            {ip} {i === 0 ? '(Recommended Wi-Fi)' : ''}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   )}
 
-                  {sessionInfo.pairedPeer ? (
+                  {sessionInfo.lastSyncSummary ? (
+                    <div className="p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/40 space-y-1">
+                      <div className="flex items-center justify-between text-xs font-semibold text-emerald-200">
+                        <span className="flex items-center gap-1.5">
+                          <CheckCircle2 size={14} className="text-emerald-400" />
+                          Synced with {sessionInfo.lastSyncSummary.peerName}
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          Safety {sessionInfo.lastSyncSummary.safetyCode}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--mv-text-muted)]">
+                        Received <strong>{sessionInfo.lastSyncSummary.receivedItems}</strong> new
+                        from phone · Sent <strong>{sessionInfo.lastSyncSummary.sentItems}</strong>{' '}
+                        to phone
+                      </div>
+                    </div>
+                  ) : sessionInfo.pairedPeer ? (
                     <div className="p-3.5 rounded-xl bg-sky-500/10 border border-sky-400/35 flex items-center justify-between">
                       <div>
                         <div className="text-xs font-semibold text-white">
@@ -411,9 +498,12 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="text-xs text-[var(--mv-text-muted)] flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-[var(--mv-primary)] mv-pulse-dot" />
-                      Listening locally on {sessionInfo.allLocalIps.join(', ')}
+                    <div className="text-[11px] text-[var(--mv-text-muted)] flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full bg-[var(--mv-primary)] mv-pulse-dot" />
+                        Ready on Wi-Fi ({sessionInfo.hostIp}:{sessionInfo.port})
+                      </span>
+                      <span className="opacity-75">Tip: click Allow Firewall if phone times out</span>
                     </div>
                   )}
                 </div>
@@ -421,10 +511,10 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
             )}
           </div>
 
-          {/* RIGHT: INCOMING APPROVAL QUEUE */}
+          {/* RIGHT: INCOMING SELECTIVE DROPS + CONNECTION GUIDE */}
           <div className="lg:col-span-5 mv-glass p-6 flex flex-col gap-4">
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-white">Incoming Encrypted Drops</div>
+              <div className="text-sm font-semibold text-white">Incoming Selective Drops</div>
               <select
                 className="mv-input py-1 px-2 text-xs max-w-[160px]"
                 value={acceptFolderId}
@@ -441,12 +531,17 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
             </div>
 
             {incoming.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center py-10 text-xs text-[var(--mv-text-muted)]">
-                <ShieldCheck size={28} className="opacity-35 mb-2.5" />
-                <div>No incoming drops yet.</div>
-                <div className="mt-1 max-w-xs opacity-75">
-                  Any files, photos, folders, or passwords sent from MV Mobile appear here for your
-                  explicit approval before entering your vault.
+              <div className="flex-1 flex flex-col justify-center gap-3 py-4 text-xs text-[var(--mv-text-muted)]">
+                <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2">
+                  <div className="font-semibold text-white flex items-center gap-1.5">
+                    <Radio size={14} className="text-[var(--mv-primary)]" /> How to Connect in 5 Seconds
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed">
+                    <li>Keep PC &amp; Android on the same Wi-Fi (or connect PC to your phone Hotspot).</li>
+                    <li>Click <strong>Allow Firewall</strong> once so Windows allows local LAN sync.</li>
+                    <li>Open <strong>MV Mobile → MV Drop → Scan PC QR &amp; Auto-Sync</strong>.</li>
+                    <li>Both devices exchange encrypted vaults automatically via ECDH + AES-256-GCM!</li>
+                  </ol>
                 </div>
               </div>
             ) : (
@@ -494,10 +589,6 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                       )}
                     </div>
 
-                    <div className="text-[11px] text-[var(--mv-text-muted)] truncate">
-                      {offer.titles.join(', ')}
-                    </div>
-
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         className="mv-btn mv-btn-primary flex-1 py-1.5 text-xs"
@@ -522,15 +613,14 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
         </div>
       )}
 
-      {/* TAB 2: SEND TO PHONE */}
+      {/* TAB 2: SELECTIVE SEND */}
       {tab === 'send' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* SELECT ITEMS & FOLDERS */}
           <div className="lg:col-span-7 mv-glass p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-semibold text-white">
-                  Choose What to Share with Your Phone
+                  Choose Items or Folders to Beam
                 </div>
                 <div className="text-xs text-[var(--mv-text-muted)]">
                   Selected: {pickedFolderIds.size} folders · {pickedItemIds.size} items
@@ -552,7 +642,6 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Folders list */}
             {activeFolders.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)]">
@@ -582,7 +671,6 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               </div>
             )}
 
-            {/* Individual items */}
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)]">
                 Individual Files, Passwords, People &amp; Notes
@@ -628,11 +716,9 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* DELIVERY MODE */}
           <div className="lg:col-span-5 relative mv-glass mv-matrix-rim p-5 flex flex-col justify-between gap-4">
             <div className="space-y-4">
-              <div className="text-sm font-semibold text-white">Encrypted Delivery Method</div>
-
+              <div className="text-sm font-semibold text-white">Delivery Mode</div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -643,9 +729,9 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                       : 'bg-black/30 border-[var(--mv-border)] text-[var(--mv-text-muted)]'
                   }`}
                 >
-                  <div className="font-semibold text-white">QR + Code Pull</div>
+                  <div className="font-semibold text-white">Stage for QR</div>
                   <div className="text-[11px] opacity-75 mt-0.5">
-                    Phone scans PC QR &amp; enters Private Code
+                    Phone scans QR to pull selected items
                   </div>
                 </button>
                 <button
@@ -659,7 +745,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                 >
                   <div className="font-semibold text-white">Direct Push</div>
                   <div className="text-[11px] opacity-75 mt-0.5">
-                    Enter Phone IP &amp; Phone Private Code
+                    Beam straight to Phone Radar IP
                   </div>
                 </button>
               </div>
@@ -671,7 +757,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                       <span className="text-[var(--mv-text-muted)]">Phone Local IP</span>
                       <input
                         className="mv-input w-full font-mono"
-                        placeholder="192.168.1.45"
+                        placeholder="192.168.4.45"
                         value={peerHost}
                         onChange={(e) => setPeerHost(e.target.value)}
                       />
@@ -687,9 +773,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     </label>
                   </div>
                   <label className="block space-y-1">
-                    <span className="text-[var(--mv-text-muted)]">
-                      Phone Private Pairing Code
-                    </span>
+                    <span className="text-[var(--mv-text-muted)]">Phone Private Pairing Code</span>
                     <input
                       className="mv-input w-full font-mono uppercase tracking-widest"
                       placeholder="XXXX-XXXX"
@@ -699,10 +783,12 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                   </label>
                 </div>
               ) : (
-                <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 text-xs text-[var(--mv-text-muted)] leading-relaxed">
-                  Click below to lock your selected items inside a RAM-only encrypted drop envelope.
-                  Then open <strong>MV Mobile</strong> on your phone, scan the PC QR code, and enter
-                  the Private Pairing Code to decrypt directly into your phone vault.
+                <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 text-xs text-[var(--mv-text-muted)] leading-relaxed flex items-start gap-2.5">
+                  <Bluetooth size={15} className="text-sky-400 shrink-0 mt-0.5" />
+                  <span>
+                    Need full two-way sync instead? Just switch to <strong>QR Auto-Sync</strong> and
+                    scan the QR code from MV Mobile — both devices stay completely in sync!
+                  </span>
                 </div>
               )}
             </div>
@@ -713,9 +799,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               onClick={handleExecuteSend}
             >
               <Send size={14} />
-              {sendMode === 'stage'
-                ? 'Encrypt & Stage for Phone Pull'
-                : 'Authenticate & Beam to Phone'}
+              {sendMode === 'stage' ? 'Stage Selected for Phone QR' : 'Beam Directly to Phone'}
             </button>
           </div>
         </div>

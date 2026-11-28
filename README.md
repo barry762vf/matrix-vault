@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.0.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.1.0.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v1.1.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.0.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-.apk_(8.0+)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.1.0.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v1.1.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,12 +34,12 @@
 
 ---
 
-## Direct Downloads (v1.0.0)
+## Direct Downloads (v1.1.0)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `MV-Setup-1.0.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.0.0.exe) | Fast desktop installer · Zero-disk-leakage RAM streaming |
-| **Android (8.0+)** | `MV-Mobile-1.0.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.0.0.apk) | Native Kotlin + Jetpack Compose · `FLAG_SECURE` + Bluetooth |
+| **Windows 10 / 11 (x64)** | `MV-Setup-1.1.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.1.0.exe) | 1-Scan QR Auto-Sync · Smart Wi-Fi IP & Firewall helper |
+| **Android (8.0+)** | `MV-Mobile-1.1.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.1.0.apk) | Native **Rust** Crypto Core (`libmv_core.so`) · Camera QR Scanner · Auto-Lock on Leave |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally before installing |
 
 <details>
@@ -47,8 +47,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-1.0.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-1.0.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-1.1.0.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.1.0.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>
@@ -116,11 +116,12 @@ MV **never phones home silently**. Both apps stay 100% offline unless you manual
 
 ```text
 matrix-vault/
+├── mv-core-rs/               # Native Rust zero-knowledge cryptography core (AES-256-GCM, PBKDF2, HKDF, HMAC, Zeroize)
 ├── src/
-│   ├── main/                 # Electron main process, scrypt + chunked AES-256-GCM vault engine, MV Drop server
+│   ├── main/                 # Electron main process, scrypt + chunked AES-256-GCM vault engine, MV Drop QR Auto-Sync server
 │   ├── renderer/             # React + TypeScript UI, dedicated workspaces, 10 offline artifact viewers
 │   └── shared/               # Shared types, RFC 6238 TOTP, MV Drop ECDH crypto, folder PIN, updater
-├── mv-mobile/                # Native Android app (Kotlin + Jetpack Compose + Bluetooth RFCOMM + MV Drop)
+├── mv-mobile/                # Native Android app (Kotlin + Jetpack Compose + Rust JNI + CameraX QR + PDF/Photo/Intel Map)
 ├── tests/                    # Vitest suite (zero-knowledge disk audit, tamper detection, Safe Move, MV Drop)
 └── .github/workflows/        # Automated Windows + Android release & SHA256SUMS CI pipeline
 ```
