@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.os.Build
 import com.mv.vault.crypto.MvDropCrypto
 import com.mv.vault.crypto.MvVaultCrypto
@@ -11,9 +12,10 @@ import com.mv.vault.data.MvFolder
 import com.mv.vault.data.MvItem
 import com.mv.vault.data.MvManifest
 import com.mv.vault.data.VaultRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,15 +24,22 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.KeyPair
 import java.time.Instant
+import java.util.Timer
+import java.util.TimerTask
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class MobileDropSession(
     val sessionId: String,
@@ -54,7 +63,17 @@ data class ParsedQrDrop(
     val sessionId: String,
     val deviceName: String,
     val embeddedCode: String?,
-    val btMac: String? = null
+    val btMac: String? = null,
+    val btChannel: Int? = null
+)
+
+data class DiscoveredPc(
+    val deviceName: String,
+    val ips: List<String>,
+    val port: Int,
+    val btMac: String?,
+    val btChannel: Int?,
+    val sessionId: String
 )
 
 data class BidirectionalSyncResult(
@@ -66,15 +85,16 @@ data class BidirectionalSyncResult(
 )
 
 /**
- * Multi-Transport Zero-Knowledge MV Drop QuickShare Engine for Android (v1.1.0):
+ * Multi-Transport Zero-Knowledge MV Drop QuickShare Engine for Android (v1.2.0):
  * 1. USB Cable Direct (`127.0.0.1:45821` via PC ADB Reverse — 100+ MB/s, zero Wi-Fi)
- * 2. Local Wi-Fi / Hotspot Multi-IP Parallel Discovery
- * 3. Native Bluetooth RFCOMM QuickShare (direct PC Windows RFCOMM bridge — ZERO Wi-Fi needed!)
+ * 2. Instant First-Responder Wi-Fi / Hotspot Probe + Zero-Knowledge UDP LAN Discovery (:45822)
+ * 3. Native Bluetooth RFCOMM QuickShare (SDP + Direct Channel Fallback bypassing OEM SDP caches!)
  * 4. Air-Gapped Encrypted `.mvdrop` Transfer Files (PBKDF2 + AES-256-GCM)
  */
 class MvDropEngine(private val repo: VaultRepository) {
     companion object {
         const val DEFAULT_PORT = 45821
+        const val DISCOVERY_PORT = 45822
         val MV_BLUETOOTH_UUID: UUID = UUID.fromString("a7d93e10-4b2f-4e9c-9a18-0d6c2f7b1101")
 
         fun parseQrPayload(raw: String): ParsedQrDrop? {
@@ -93,6 +113,7 @@ class MvDropEngine(private val repo: VaultRepository) {
                     }
                 }
                 val btMac = obj.optString("bt").ifBlank { null }
+                val btChannel = obj.optInt("btCh", 0).takeIf { it > 0 }
                 if (list.isEmpty() && btMac == null) return null
                 ParsedQrDrop(
                     ips = list,
@@ -100,7 +121,8 @@ class MvDropEngine(private val repo: VaultRepository) {
                     sessionId = obj.optString("s"),
                     deviceName = obj.optString("d", "MV PC"),
                     embeddedCode = obj.optString("c").ifBlank { null },
-                    btMac = btMac
+                    btMac = btMac,
+                    btChannel = btChannel
                 )
             } catch (_: Exception) {
                 null
@@ -111,6 +133,8 @@ class MvDropEngine(private val repo: VaultRepository) {
     private var serverSocket: ServerSocket? = null
     private var btServerSocket: BluetoothServerSocket? = null
     private val running = AtomicBoolean(false)
+    private var expiryTimer: Timer? = null
+    private val failedPairAttempts = AtomicInteger(0)
 
     private var sessionId = ""
     private var pairingCode = ""
@@ -148,25 +172,106 @@ class MvDropEngine(private val repo: VaultRepository) {
         }
     }
 
-    /** Probe USB Direct (127.0.0.1) + all candidate PC IPs in parallel; return first reachable or null */
-    suspend fun findReachableIpOrNull(candidateIps: List<String>, port: Int): String? =
-        withContext(Dispatchers.IO) {
-            val allTargets = (listOf("127.0.0.1") + candidateIps).distinct()
-            val probes = allTargets.map { ip ->
-                async {
-                    try {
-                        val conn = (URL("http://$ip:$port/mv-drop/ping").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 1400
-                            readTimeout = 1400
-                        }
-                        if (conn.responseCode in 200..299) ip else null
-                    } catch (_: Exception) {
-                        null
+    /** Zero-knowledge UDP LAN Nearby PC Discovery on port 45822 (never exposes pairing code). */
+    suspend fun discoverNearbyPcsOnLan(): List<DiscoveredPc> = withContext(Dispatchers.IO) {
+        val found = LinkedHashMap<String, DiscoveredPc>()
+        val probeBytes = "MV-DISCOVER-V1".toByteArray(Charsets.UTF_8)
+        val targets = mutableSetOf("255.255.255.255")
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            for (ni in ifaces) {
+                if (!ni.isUp || ni.isLoopback) continue
+                for (ia in ni.interfaceAddresses) {
+                    val bcast = ia.broadcast
+                    if (bcast is Inet4Address) {
+                        targets.add(bcast.hostAddress ?: continue)
                     }
                 }
             }
-            probes.awaitAll().firstOrNull { it != null }
+        } catch (_: Exception) {}
+
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 350
+            }
+            for (t in targets) {
+                try {
+                    val addr = InetAddress.getByName(t)
+                    sock.send(DatagramPacket(probeBytes, probeBytes.size, addr, DISCOVERY_PORT))
+                } catch (_: Exception) {}
+            }
+
+            val deadline = System.currentTimeMillis() + 1400L
+            val buf = ByteArray(4096)
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val txt = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                    val parsed = parseQrPayload(txt) ?: continue
+                    val senderIp = pkt.address?.hostAddress
+                    val mergedIps = if (!senderIp.isNullOrBlank() && senderIp !in parsed.ips) {
+                        listOf(senderIp) + parsed.ips
+                    } else parsed.ips
+                    val sid = parsed.sessionId.ifBlank { "${parsed.deviceName}:${parsed.port}" }
+                    found[sid] = DiscoveredPc(
+                        deviceName = parsed.deviceName,
+                        ips = mergedIps,
+                        port = parsed.port,
+                        btMac = parsed.btMac,
+                        btChannel = parsed.btChannel,
+                        sessionId = sid
+                    )
+                } catch (_: SocketTimeoutException) {
+                    // Keep polling until deadline
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { sock?.close() } catch (_: Exception) {}
+        }
+        found.values.toList()
+    }
+
+    /**
+     * Instant First-Responder Parallel Race: returns the VERY FIRST reachable IP (USB `127.0.0.1`
+     * or Wi-Fi LAN) immediately without waiting for dead VirtualBox/VMware adapters to time out!
+     */
+    suspend fun findReachableIpOrNull(candidateIps: List<String>, port: Int): String? =
+        withContext(Dispatchers.IO) {
+            val allTargets = (listOf("127.0.0.1") + candidateIps).distinct()
+            if (allTargets.isEmpty()) return@withContext null
+
+            val winner = CompletableDeferred<String?>()
+            coroutineScope {
+                val jobs = allTargets.map { ip ->
+                    launch {
+                        try {
+                            val conn = (URL("http://$ip:$port/mv-drop/ping").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 2200
+                                readTimeout = 2200
+                            }
+                            if (conn.responseCode in 200..299) {
+                                winner.complete(ip)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                val watcher = launch {
+                    jobs.forEach { it.join() }
+                    winner.complete(null)
+                }
+                val resolved = winner.await()
+                watcher.cancel()
+                jobs.forEach { it.cancel() }
+                resolved
+            }
         }
 
     private fun buildPhoneBundleJson(manifest: MvManifest): JSONObject {
@@ -207,15 +312,16 @@ class MvDropEngine(private val repo: VaultRepository) {
 
     /**
      * QuickShare Multi-Transport Bidirectional Auto-Sync:
-     * 1. Tries USB Direct (`127.0.0.1`) + all PC Wi-Fi IPs in parallel (~1.4s)
-     * 2. If Wi-Fi/USB is unreachable, AUTOMATICALLY falls back to Native Bluetooth RFCOMM (`btMac`)!
+     * 1. Races USB Direct (`127.0.0.1`) + all PC Wi-Fi IPs (instant first responder)
+     * 2. If Wi-Fi/USB is unreachable, AUTOMATICALLY falls back to Native Bluetooth RFCOMM (`btMac`, `btChannel`)!
      */
     suspend fun autoSyncWithPc(
         candidateIps: List<String>,
         port: Int,
         code: String,
         manifest: MvManifest,
-        btMac: String? = null
+        btMac: String? = null,
+        btChannel: Int? = null
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         val reachableIp = findReachableIpOrNull(candidateIps, port)
         if (reachableIp != null) {
@@ -234,28 +340,25 @@ class MvDropEngine(private val repo: VaultRepository) {
         // Automatic QuickShare Bluetooth RFCOMM Fallback (Works with ZERO Wi-Fi & ZERO Firewall!)
         if (!btMac.isNullOrBlank()) {
             try {
-                return@withContext autoSyncOverBluetoothMac(btMac, code, manifest)
+                return@withContext autoSyncOverBluetoothMac(btMac, code, manifest, btChannel)
             } catch (btErr: Exception) {
                 throw IllegalStateException(
-                    "Wi-Fi unreachable & Bluetooth fallback failed (${btErr.message}). Pair your PC in Android Bluetooth Settings once, or use USB Bridge / .mvdrop file."
+                    "Wi-Fi unreachable & Bluetooth fallback failed (${btErr.message}). Pair your PC in Android Bluetooth Settings once, or use Scan Nearby PCs / USB Bridge / .mvdrop file."
                 )
             }
         }
 
         throw IllegalStateException(
-            "Could not reach PC over Wi-Fi/USB. Tap your paired PC in 'Bluetooth QuickShare' below (no Wi-Fi needed!), or click 'Allow Firewall' / 'USB Bridge' on PC."
+            "Could not reach PC over Wi-Fi/USB. Tap your paired PC in 'Bluetooth & USB QuickShare' below, or click 'Allow Firewall' / 'USB Bridge' on PC."
         )
     }
 
-    /**
-     * Native Bluetooth RFCOMM QuickShare Bidirectional Auto-Sync to Windows PC (`mv-bt-bridge.exe`).
-     * Works 100% offline with ZERO Wi-Fi, ZERO router, ZERO firewall!
-     */
     @SuppressLint("MissingPermission")
     suspend fun autoSyncOverBluetoothMac(
         btMac: String,
         code: String,
-        manifest: MvManifest
+        manifest: MvManifest,
+        channelHint: Int? = null
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         @Suppress("DEPRECATION")
         val adapter = BluetoothAdapter.getDefaultAdapter()
@@ -264,31 +367,74 @@ class MvDropEngine(private val repo: VaultRepository) {
             throw IllegalStateException("Turn ON Bluetooth on your phone first")
         }
         val device = adapter.getRemoteDevice(btMac.uppercase())
-        autoSyncOverBluetoothDevice(device, code, manifest)
+        autoSyncOverBluetoothDevice(device, code, manifest, channelHint)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun tryCreateChannelSocket(device: BluetoothDevice, channel: Int, secure: Boolean): BluetoothSocket? {
+        return try {
+            val methodName = if (secure) "createRfcommSocket" else "createInsecureRfcommSocket"
+            val m = device.javaClass.getMethod(methodName, Int::class.javaPrimitiveType)
+            m.invoke(device, channel) as? BluetoothSocket
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openBluetoothRfcommSocket(device: BluetoothDevice, channelHint: Int?): BluetoothSocket {
+        val errors = mutableListOf<String>()
+
+        // 1. Standard secure UUID SDP
+        try {
+            return device.createRfcommSocketToServiceRecord(MV_BLUETOOTH_UUID).also { it.connect() }
+        } catch (e: Exception) {
+            errors.add("SDP: ${e.message}")
+        }
+
+        // 2. Insecure UUID SDP
+        try {
+            return device.createInsecureRfcommSocketToServiceRecord(MV_BLUETOOTH_UUID).also { it.connect() }
+        } catch (e: Exception) {
+            errors.add("InsecureSDP: ${e.message}")
+        }
+
+        // 3. Direct RFCOMM Channel fallback (bypasses stale Android OEM SDP cache!)
+        val channels = buildList {
+            if (channelHint != null && channelHint > 0) add(channelHint)
+            for (c in listOf(4, 1, 2, 3, 5, 6)) {
+                if (c != channelHint) add(c)
+            }
+        }
+        for (ch in channels) {
+            for (secure in listOf(true, false)) {
+                val cand = tryCreateChannelSocket(device, ch, secure) ?: continue
+                try {
+                    cand.connect()
+                    return cand
+                } catch (_: Exception) {
+                    try { cand.close() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        throw IllegalStateException(
+            "Could not connect Bluetooth RFCOMM to ${device.name ?: device.address}. Ensure PC Bluetooth is ON, MV Drop is started on PC, and devices are paired (${errors.firstOrNull() ?: "no RFCOMM channel"})."
+        )
     }
 
     @SuppressLint("MissingPermission")
     suspend fun autoSyncOverBluetoothDevice(
         device: BluetoothDevice,
         code: String,
-        manifest: MvManifest
+        manifest: MvManifest,
+        channelHint: Int? = null
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         @Suppress("DEPRECATION")
         val adapter = BluetoothAdapter.getDefaultAdapter()
         try { adapter?.cancelDiscovery() } catch (_: Exception) {}
 
-        val sock = try {
-            device.createRfcommSocketToServiceRecord(MV_BLUETOOTH_UUID).also { it.connect() }
-        } catch (secureErr: Exception) {
-            try {
-                device.createInsecureRfcommSocketToServiceRecord(MV_BLUETOOTH_UUID).also { it.connect() }
-            } catch (_: Exception) {
-                throw IllegalStateException(
-                    "Could not open Bluetooth link to ${device.name ?: device.address}. Make sure MV Drop is started on PC and Bluetooth is ON (${secureErr.message})."
-                )
-            }
-        }
-
+        val sock = openBluetoothRfcommSocket(device, channelHint)
         sock.use { s ->
             val dis = DataInputStream(BufferedInputStream(s.inputStream))
             val dos = DataOutputStream(BufferedOutputStream(s.outputStream))
@@ -391,7 +537,16 @@ class MvDropEngine(private val repo: VaultRepository) {
         sessionSaltBase64 = MvVaultCrypto.b64Encode(MvVaultCrypto.randomBytes(16))
         keyPair = MvDropCrypto.generateEphemeralKeyPair()
         sessionKey = null
+        failedPairAttempts.set(0)
         running.set(true)
+
+        expiryTimer = Timer(true).apply {
+            schedule(object : TimerTask() {
+                override fun run() {
+                    stopHostSession()
+                }
+            }, 10 * 60 * 1000L)
+        }
 
         val ss = ServerSocket(0)
         serverSocket = ss
@@ -447,6 +602,8 @@ class MvDropEngine(private val repo: VaultRepository) {
 
     fun stopHostSession() {
         running.set(false)
+        try { expiryTimer?.cancel() } catch (_: Exception) {}
+        expiryTimer = null
         try { serverSocket?.close() } catch (_: Exception) {}
         try { btServerSocket?.close() } catch (_: Exception) {}
         serverSocket = null
@@ -489,7 +646,7 @@ class MvDropEngine(private val repo: VaultRepository) {
                 .firstOrNull { it.lowercase().startsWith("content-length:") }
                 ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
 
-            val bodyStr = if (contentLength > 0) {
+            val bodyStr = if (contentLength > 0 && contentLength <= 210 * 1024 * 1024) {
                 val buf = ByteArray(contentLength)
                 var read = 0
                 while (read < contentLength) {
@@ -521,6 +678,10 @@ class MvDropEngine(private val repo: VaultRepository) {
                         })
                     }
                     method == "POST" && path == "/mv-drop/pair" -> {
+                        if (failedPairAttempts.get() >= 5) {
+                            sendJson(429, JSONObject().put("error", "Too many failed pairing attempts. Restart Phone Radar."))
+                            return
+                        }
                         val body = JSONObject(bodyStr)
                         val derived = MvDropCrypto.deriveSessionKey(
                             keyPair!!.private,
@@ -536,6 +697,7 @@ class MvDropEngine(private val repo: VaultRepository) {
                         )
                         if (!ok) {
                             derived.fill(0)
+                            failedPairAttempts.incrementAndGet()
                             sendJson(403, JSONObject().put("error", "Invalid Private Pairing Code"))
                             return
                         }
@@ -569,7 +731,7 @@ class MvDropEngine(private val repo: VaultRepository) {
     }
 
     private fun handleBluetoothPeer(
-        sock: android.bluetooth.BluetoothSocket,
+        sock: BluetoothSocket,
         deviceName: String,
         onPaired: (String, String) -> Unit,
         onIncomingDrop: (PendingMobileDrop) -> Unit
@@ -588,6 +750,7 @@ class MvDropEngine(private val repo: VaultRepository) {
             dos.write(hello)
             dos.flush()
 
+            if (failedPairAttempts.get() >= 5) return
             val pairLen = dis.readInt()
             val pairBytes = ByteArray(pairLen).also { dis.readFully(it) }
             val pairObj = JSONObject(String(pairBytes, Charsets.UTF_8))
@@ -599,6 +762,7 @@ class MvDropEngine(private val repo: VaultRepository) {
             )
             if (!MvDropCrypto.verifyPairProof(derived, sessionId, "client", pairObj.getString("clientProofBase64"))) {
                 derived.fill(0)
+                failedPairAttempts.incrementAndGet()
                 return
             }
             val safety = MvDropCrypto.computeSafetyCode(derived, sessionId)
@@ -711,8 +875,14 @@ class MvDropEngine(private val repo: VaultRepository) {
             connectTimeout = 5000
             readTimeout = 30000
         }
-        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-        return stream.bufferedReader().use { it.readText() }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{\"error\":\"HTTP $code\"}"
+        if (code !in 200..299) {
+            val errMsg = try { JSONObject(text).optString("error", "HTTP $code") } catch (_: Exception) { "HTTP $code" }
+            throw IllegalStateException(errMsg)
+        }
+        return text
     }
 
     private fun httpPost(url: String, body: String): String {
@@ -724,7 +894,13 @@ class MvDropEngine(private val repo: VaultRepository) {
             setRequestProperty("Content-Type", "application/json")
         }
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-        return stream.bufferedReader().use { it.readText() }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{\"error\":\"HTTP $code\"}"
+        if (code !in 200..299) {
+            val errMsg = try { JSONObject(text).optString("error", "HTTP $code") } catch (_: Exception) { "HTTP $code" }
+            throw IllegalStateException(errMsg)
+        }
+        return text
     }
 }

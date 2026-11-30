@@ -9,8 +9,10 @@ import {
   computePairProof,
   computeSafetyCode,
   decryptDropBundle,
+  decryptOfflineDropFile,
   deriveDropSessionKey,
   encryptDropBundle,
+  encryptOfflineDropFile,
   generateEphemeralEcdhKeyPair,
   generatePrivatePairingCode,
   verifyPairProof,
@@ -370,5 +372,37 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
     const parsed = parseSha256Sums(`${hashA}  MV-Setup-1.1.0.exe\n${hashB} *MV-Mobile-1.1.0.apk\n`);
     expect(parsed['MV-Setup-1.1.0.exe']).toBe(hashA);
     expect(parsed['MV-Mobile-1.1.0.apk']).toBe(hashB);
+  });
+
+  it('encrypts and decrypts air-gapped .mvdrop transfer files and rejects wrong codes', () => {
+    const code = 'K9W4-M2P7';
+    const fileData = encryptOfflineDropFile(code, {
+      protocol: 'MV-DROP-1',
+      senderDeviceName: 'MV-PC',
+      sentAt: new Date().toISOString(),
+      folders: [],
+      items: [
+        {
+          id: 'itm-note-drop',
+          kind: 'note',
+          folderId: null,
+          title: 'Secret Field Note',
+          tags: ['offline'],
+          favorite: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          note: {
+            content: '- [ ] Verify Air-Gap',
+            format: 'markdown',
+          },
+        },
+      ],
+      blobs: {},
+    });
+
+    expect(fileData.protocol).toBe('MV-DROP-FILE-1');
+    const unlocked = decryptOfflineDropFile('k9w4 m2p7', fileData);
+    expect(unlocked.items[0].note?.content).toBe('- [ ] Verify Air-Gap');
+    expect(() => decryptOfflineDropFile('XXXX-9999', fileData)).toThrow();
   });
 });

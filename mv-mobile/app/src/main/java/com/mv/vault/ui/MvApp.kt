@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -37,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.mv.vault.R
+import com.mv.vault.crypto.BiometricCapability
 import com.mv.vault.crypto.MvVaultCrypto
 import com.mv.vault.data.*
 import com.mv.vault.sync.*
@@ -61,12 +64,24 @@ fun MvMobileApp(
     lockSignal: Int,
     screenShieldEnabled: Boolean,
     autoLockOnLeave: Boolean,
+    inactivityTimeoutSec: Int,
+    autoPromptBiometric: Boolean,
+    biometricCapability: BiometricCapability,
+    biometricEnrolled: Boolean,
+    hasCameraPermission: Boolean,
+    hasBluetoothPermission: Boolean,
+    clipboardRemainingSec: Int,
     onToggleScreenShield: (Boolean) -> Unit,
     onToggleAutoLockOnLeave: (Boolean) -> Unit,
+    onChangeInactivityTimeout: (Int) -> Unit,
+    onToggleAutoPromptBiometric: (Boolean) -> Unit,
+    onUnlockWithBiometric: ((MvManifest) -> Unit, (String) -> Unit) -> Unit,
+    onToggleBiometricUnlock: (Boolean, (Boolean, String) -> Unit) -> Unit,
     onCopySensitive: (String, String) -> Unit,
+    onClearClipboardNow: () -> Unit,
     onPickFileToImport: () -> Unit,
     onRequestCameraPermission: () -> Unit,
-    hasCameraPermission: Boolean,
+    onRequestBluetoothPermission: () -> Unit,
     onOpenUrl: (String) -> Unit,
     externalImportedItem: MvItem?,
     onExternalImportConsumed: () -> Unit,
@@ -100,6 +115,7 @@ fun MvMobileApp(
     var pendingDrop by remember { mutableStateOf<PendingMobileDrop?>(null) }
     var lastSyncBanner by remember { mutableStateOf<String?>(null) }
     var syncingNow by remember { mutableStateOf(false) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(importedMvDropJson) {
         if (!importedMvDropJson.isNullOrBlank()) {
@@ -123,16 +139,37 @@ fun MvMobileApp(
         repo.saveManifest(next)
     }
 
+    fun lockVaultImmediate(reason: String? = null) {
+        dropEngine.stopHostSession()
+        dropSession = null
+        showQrScanner = false
+        viewerItem = null
+        showSettingsModal = false
+        showCreateStudio = false
+        unlockedFolderIds = emptySet()
+        onClearClipboardNow()
+        repo.lock()
+        manifest = null
+        if (!reason.isNullOrBlank()) showToast(reason)
+    }
+
+    // Inactivity Auto-Lock Watchdog
+    LaunchedEffect(manifest != null, inactivityTimeoutSec) {
+        if (manifest == null || inactivityTimeoutSec <= 0) return@LaunchedEffect
+        while (manifest != null) {
+            delay(5000L)
+            val idleMs = System.currentTimeMillis() - lastInteractionMs
+            if (idleMs >= inactivityTimeoutSec * 1000L) {
+                lockVaultImmediate("Auto-locked after ${inactivityTimeoutSec / 60}m inactivity")
+                break
+            }
+        }
+    }
+
     // Instant Auto-Lock when leaving the app (triggered by MainActivity.onStop!)
     LaunchedEffect(lockSignal) {
         if (lockSignal > 0 && manifest != null) {
-            dropEngine.stopHostSession()
-            dropSession = null
-            showQrScanner = false
-            viewerItem = null
-            unlockedFolderIds = emptySet()
-            repo.lock()
-            manifest = null
+            lockVaultImmediate()
         }
     }
 
@@ -195,7 +232,7 @@ fun MvMobileApp(
                 "Auto-connecting via USB / Wi-Fi & ECDH P-256..."
             }
             try {
-                val res = dropEngine.autoSyncWithPc(parsed.ips, parsed.port, pairingCode, cur, parsed.btMac)
+                val res = dropEngine.autoSyncWithPc(parsed.ips, parsed.port, pairingCode, cur, parsed.btMac, parsed.btChannel)
                 val (merged, added) = mergeIncomingDrop(cur, res.receivedDrop)
                 persist(merged)
                 lastSyncBanner = "Synced via ${res.connectedVia} with ${res.peerDeviceName} · +$added received · ${res.sentCount} sent · Safety ${res.safetyCode}"
@@ -234,6 +271,14 @@ fun MvMobileApp(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.bg)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            lastInteractionMs = System.currentTimeMillis()
+                        }
+                    }
+                }
         ) {
             val isWideScreen = maxWidth >= 680.dp
 
@@ -245,10 +290,21 @@ fun MvMobileApp(
             val currentManifest = manifest
             if (currentManifest == null) {
                 LockOrSetupScreen(
+                    repo = repo,
                     vaultExists = repo.vaultExists(),
                     palette = palette,
-                    onUnlock = { pwd -> manifest = repo.unlockVault(pwd) },
-                    onCreate = { name, master, duress -> manifest = repo.createVault(name, master, duress) }
+                    biometricAvailable = biometricCapability != BiometricCapability.UNAVAILABLE,
+                    biometricEnrolled = biometricEnrolled,
+                    autoPromptBiometric = autoPromptBiometric,
+                    onRequestBiometricUnlock = onUnlockWithBiometric,
+                    onUnlocked = { loaded ->
+                        lastInteractionMs = System.currentTimeMillis()
+                        manifest = loaded
+                    },
+                    onCreate = { name, master, duress ->
+                        lastInteractionMs = System.currentTimeMillis()
+                        manifest = repo.createVault(name, master, duress)
+                    }
                 )
             } else {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -327,7 +383,29 @@ fun MvMobileApp(
                                         }
                                     }
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        if (clipboardRemainingSec > 0) {
+                                            Surface(
+                                                color = palette.amber.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.5f)),
+                                                modifier = Modifier
+                                                    .padding(end = 4.dp)
+                                                    .clickable {
+                                                        onClearClipboardNow()
+                                                        showToast("Clipboard wiped immediately")
+                                                    }
+                                            ) {
+                                                Text(
+                                                    "Clip ${clipboardRemainingSec}s ×",
+                                                    color = palette.amber,
+                                                    fontSize = 11.5.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
                                         IconButton(onClick = {
                                             if (hasCameraPermission) showQrScanner = true
                                             else onRequestCameraPermission()
@@ -337,13 +415,7 @@ fun MvMobileApp(
                                         IconButton(onClick = { showSettingsModal = true }) {
                                             Icon(Icons.Default.Settings, contentDescription = "Settings", tint = palette.muted)
                                         }
-                                        IconButton(onClick = {
-                                            dropEngine.stopHostSession()
-                                            dropSession = null
-                                            unlockedFolderIds = emptySet()
-                                            repo.lock()
-                                            manifest = null
-                                        }) {
+                                        IconButton(onClick = { lockVaultImmediate() }) {
                                             Icon(Icons.Default.Lock, contentDescription = "Lock", tint = palette.danger)
                                         }
                                     }
@@ -472,10 +544,32 @@ fun MvMobileApp(
                                 MvTab.NOTES -> NotesWorkspaceMobile(
                                     items = currentManifest.items.filter { it.kind == "note" && it.note != null },
                                     palette = palette,
+                                    onCreateNote = { newNote ->
+                                        persist(currentManifest.copy(items = listOf(newNote) + currentManifest.items))
+                                    },
                                     onUpdateItem = { updated ->
                                         persist(currentManifest.copy(items = currentManifest.items.map {
                                             if (it.id == updated.id) updated.copy(updatedAt = Instant.now().toString()) else it
                                         }))
+                                    },
+                                    onDeleteItem = { id ->
+                                        persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
+                                        showToast("Note deleted from encrypted vault")
+                                    },
+                                    onDuplicateItem = { src ->
+                                        val now = Instant.now().toString()
+                                        val copy = src.copy(
+                                            id = "itm-${UUID.randomUUID().toString().take(12)}",
+                                            title = "${src.title} (Copy)",
+                                            createdAt = now,
+                                            updatedAt = now
+                                        )
+                                        persist(currentManifest.copy(items = listOf(copy) + currentManifest.items))
+                                        showToast("Duplicated \"${src.title}\"")
+                                    },
+                                    onCopyText = { text, label ->
+                                        onCopySensitive(text, label)
+                                        showToast("Copied $label (auto-clears in 20s)")
                                     }
                                 )
                                 MvTab.INTEL -> MobileIntelMapTab(
@@ -498,9 +592,17 @@ fun MvMobileApp(
                                     pendingDrop = pendingDrop,
                                     lastSyncBanner = lastSyncBanner,
                                     syncingNow = syncingNow,
+                                    hasBluetoothPermission = hasBluetoothPermission,
+                                    onRequestBluetoothPermission = onRequestBluetoothPermission,
                                     onScanQr = {
                                         if (hasCameraPermission) showQrScanner = true
                                         else onRequestCameraPermission()
+                                    },
+                                    onDiscoveredPcSync = { pc, code ->
+                                        executeQrAutoSync(
+                                            ParsedQrDrop(pc.ips, pc.port, pc.sessionId, pc.deviceName, code, pc.btMac, pc.btChannel),
+                                            code
+                                        )
                                     },
                                     onManualAutoSync = { ip, port, code ->
                                         executeQrAutoSync(
@@ -743,17 +845,27 @@ fun MvMobileApp(
             }
 
             // Settings, Themes, Security & GitHub Releases Updater Sheet
-            if (showSettingsModal) {
+            if (showSettingsModal && currentManifest != null) {
                 SettingsAndUpdaterDialog(
+                    repo = repo,
+                    manifest = currentManifest,
                     palette = palette,
                     activeThemeId = themeId,
                     fxIntensity = fxIntensity,
                     screenShieldEnabled = screenShieldEnabled,
                     autoLockOnLeave = autoLockOnLeave,
+                    inactivityTimeoutSec = inactivityTimeoutSec,
+                    autoPromptBiometric = autoPromptBiometric,
+                    biometricCapability = biometricCapability,
+                    biometricEnrolled = biometricEnrolled,
                     onSelectTheme = { themeId = it },
                     onFxChange = { fxIntensity = it },
                     onToggleScreenShield = onToggleScreenShield,
                     onToggleAutoLock = onToggleAutoLockOnLeave,
+                    onChangeInactivityTimeout = onChangeInactivityTimeout,
+                    onToggleAutoPromptBiometric = onToggleAutoPromptBiometric,
+                    onToggleBiometricUnlock = onToggleBiometricUnlock,
+                    onToast = { showToast(it) },
                     onOpenUrl = onOpenUrl,
                     onDismiss = { showSettingsModal = false }
                 )
@@ -793,9 +905,14 @@ private fun tabIcon(t: MvTab) = when (t) {
 
 @Composable
 private fun LockOrSetupScreen(
+    repo: VaultRepository,
     vaultExists: Boolean,
     palette: MvPalette,
-    onUnlock: (String) -> Unit,
+    biometricAvailable: Boolean,
+    biometricEnrolled: Boolean,
+    autoPromptBiometric: Boolean,
+    onRequestBiometricUnlock: ((MvManifest) -> Unit, (String) -> Unit) -> Unit,
+    onUnlocked: (MvManifest) -> Unit,
     onCreate: (String, String, String?) -> Unit
 ) {
     var vaultName by remember { mutableStateOf("MV Vault") }
@@ -803,6 +920,24 @@ private fun LockOrSetupScreen(
     var duress by remember { mutableStateOf("") }
     var showPwd by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var lockoutSec by remember { mutableIntStateOf(((repo.getLockoutRemainingMs() + 999L) / 1000L).toInt()) }
+
+    LaunchedEffect(lockoutSec) {
+        while (lockoutSec > 0) {
+            delay(1000L)
+            lockoutSec = ((repo.getLockoutRemainingMs() + 999L) / 1000L).toInt()
+        }
+    }
+
+    LaunchedEffect(vaultExists, biometricEnrolled, autoPromptBiometric) {
+        if (vaultExists && biometricEnrolled && biometricAvailable && autoPromptBiometric && lockoutSec == 0) {
+            delay(250L)
+            onRequestBiometricUnlock(
+                { loaded -> onUnlocked(loaded) },
+                { msg -> error = msg }
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -818,7 +953,7 @@ private fun LockOrSetupScreen(
             modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -836,9 +971,26 @@ private fun LockOrSetupScreen(
                 Text(
                     MvVaultCrypto.engineLabel(),
                     color = palette.primary,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace
                 )
+
+                if (lockoutSec > 0) {
+                    Surface(
+                        color = palette.danger.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Brute-force cooldown active — try again in ${lockoutSec}s",
+                            color = palette.danger,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
 
                 if (!vaultExists) {
                     OutlinedTextField(
@@ -875,25 +1027,47 @@ private fun LockOrSetupScreen(
                     )
                 }
 
-                if (error != null) Text(error!!, color = palette.danger, fontSize = 12.sp)
+                if (error != null) Text(error!!, color = palette.danger, fontSize = 13.sp)
 
                 Button(
+                    enabled = lockoutSec == 0,
                     onClick = {
                         error = null
                         try {
-                            if (vaultExists) onUnlock(password)
+                            if (vaultExists) onUnlocked(repo.unlockVault(password))
                             else onCreate(vaultName, password, duress.ifBlank { null })
                         } catch (e: Exception) {
                             error = e.message ?: "Access denied"
+                            lockoutSec = ((repo.getLockoutRemainingMs() + 999L) / 1000L).toInt()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
                 ) {
                     Icon(Icons.Default.LockOpen, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (vaultExists) "Decrypt & Unlock" else "Initialize Vault", fontWeight = FontWeight.Bold)
+                    Text(if (vaultExists) "Decrypt & Unlock" else "Initialize Vault", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+
+                if (vaultExists && biometricEnrolled && biometricAvailable) {
+                    OutlinedButton(
+                        enabled = lockoutSec == 0,
+                        onClick = {
+                            error = null
+                            onRequestBiometricUnlock(
+                                { loaded -> onUnlocked(loaded) },
+                                { msg -> error = msg }
+                            )
+                        },
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
+                        Icon(Icons.Default.Fingerprint, contentDescription = null, tint = palette.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock with Fingerprint", color = palette.primaryBright, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
                 }
             }
         }
@@ -1442,54 +1616,6 @@ private fun PeopleWorkspaceMobile(
     }
 }
 
-@Composable
-private fun NotesWorkspaceMobile(
-    items: List<MvItem>,
-    palette: MvPalette,
-    onUpdateItem: (MvItem) -> Unit
-) {
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("Encrypted Notes & Checklists", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        }
-        items(items, key = { it.id }) { item ->
-            val note = item.note!!
-            val lines = note.content.split("\n")
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
-                    lines.forEachIndexed { idx, line ->
-                        val unchecked = Regex("^\\s*-\\s*\\[\\s\\]\\s*(.*)$").find(line)
-                        val checked = Regex("^\\s*-\\s*\\[[xX]\\]\\s*(.*)$").find(line)
-                        if (unchecked != null || checked != null) {
-                            val isDone = checked != null
-                            val label = (checked ?: unchecked)!!.groupValues[1]
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    val nextLines = lines.toMutableList()
-                                    nextLines[idx] = if (isDone) "- [ ] $label" else "- [x] $label"
-                                    onUpdateItem(item.copy(note = note.copy(content = nextLines.joinToString("\n"))))
-                                }
-                            ) {
-                                Checkbox(checked = isDone, onCheckedChange = null)
-                                Text(label, color = if (isDone) palette.muted else Color.White, fontSize = 14.5.sp)
-                            }
-                        } else if (line.isNotBlank()) {
-                            Text(line, color = palette.text, fontSize = 14.5.sp, lineHeight = 21.sp)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @SuppressLint("MissingPermission")
 @Composable
 private fun MvDropWorkspaceMobile(
@@ -1501,7 +1627,10 @@ private fun MvDropWorkspaceMobile(
     pendingDrop: PendingMobileDrop?,
     lastSyncBanner: String?,
     syncingNow: Boolean,
+    hasBluetoothPermission: Boolean,
+    onRequestBluetoothPermission: () -> Unit,
     onScanQr: () -> Unit,
+    onDiscoveredPcSync: (DiscoveredPc, String) -> Unit,
     onManualAutoSync: (String, Int, String) -> Unit,
     onUsbAutoSync: (String) -> Unit,
     onBluetoothAutoSync: (android.bluetooth.BluetoothDevice, String) -> Unit,
@@ -1520,7 +1649,10 @@ private fun MvDropWorkspaceMobile(
     var pcPort by remember { mutableStateOf(MvDropEngine.DEFAULT_PORT.toString()) }
     var privateCode by remember { mutableStateOf("") }
     var btRefreshTick by remember { mutableIntStateOf(0) }
-    val bondedBt = remember(btRefreshTick) { dropEngine.listPairedBluetoothDevices() }
+    var scanningLan by remember { mutableStateOf(false) }
+    var discoveredPcs by remember { mutableStateOf<List<DiscoveredPc>>(emptyList()) }
+    val bondedBt = remember(btRefreshTick, hasBluetoothPermission) { dropEngine.listPairedBluetoothDevices() }
+    val scope = rememberCoroutineScope()
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // 1. Primary Hero Card: 1-Scan QR Multi-Transport QuickShare Auto-Sync
@@ -1649,20 +1781,73 @@ private fun MvDropWorkspaceMobile(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // 1-Tap USB Cable Direct Sync
-                    OutlinedButton(
-                        enabled = !syncingNow && privateCode.trim().length >= 4,
-                        onClick = { onUsbAutoSync(privateCode.trim()) },
-                        border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) {
-                        Icon(Icons.Default.Usb, contentDescription = null, tint = palette.amber, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sync via USB Cable (100+ MB/s)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    // 1-Tap USB Cable Direct Sync + Nearby LAN PC Discovery
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            enabled = !syncingNow && privateCode.trim().length >= 4,
+                            onClick = { onUsbAutoSync(privateCode.trim()) },
+                            border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Usb, contentDescription = null, tint = palette.amber, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("USB Sync", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            enabled = !scanningLan && !syncingNow,
+                            onClick = {
+                                scope.launch {
+                                    scanningLan = true
+                                    try {
+                                        val found = dropEngine.discoverNearbyPcsOnLan()
+                                        discoveredPcs = found
+                                        onToast(if (found.isEmpty()) "No nearby PCs replied on Wi-Fi :45822" else "Found ${found.size} nearby PC(s)")
+                                    } finally {
+                                        scanningLan = false
+                                    }
+                                }
+                            },
+                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.WifiFind, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (scanningLan) "Scanning..." else "Scan Wi-Fi PCs", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                     }
 
-                    if (bondedBt.isEmpty()) {
+                    if (discoveredPcs.isNotEmpty()) {
+                        Text("NEARBY DISCOVERED PCs (ENTER CODE ABOVE & TAP)", color = palette.primary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        discoveredPcs.forEach { pc ->
+                            Button(
+                                enabled = !syncingNow && privateCode.trim().length >= 4,
+                                onClick = { onDiscoveredPcSync(pc, privateCode.trim()) },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary.copy(alpha = 0.18f), contentColor = Color.White),
+                                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Computer, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Sync: ${pc.deviceName} (${pc.ips.firstOrNull() ?: "BT"})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+
+                    if (!hasBluetoothPermission) {
+                        Button(
+                            onClick = onRequestBluetoothPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.sky, contentColor = Color(0xFF04120A)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Grant Bluetooth Permission", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    } else if (bondedBt.isEmpty()) {
                         Text(
                             "Pair your Windows PC once in Android Bluetooth Settings, then tap Refresh above to see your PC here.",
                             color = palette.muted,
@@ -1898,19 +2083,31 @@ private fun CreationStudioDialogMobile(
 
 @Composable
 private fun SettingsAndUpdaterDialog(
+    repo: VaultRepository,
+    manifest: MvManifest,
     palette: MvPalette,
     activeThemeId: String,
     fxIntensity: Float,
     screenShieldEnabled: Boolean,
     autoLockOnLeave: Boolean,
+    inactivityTimeoutSec: Int,
+    autoPromptBiometric: Boolean,
+    biometricCapability: BiometricCapability,
+    biometricEnrolled: Boolean,
     onSelectTheme: (String) -> Unit,
     onFxChange: (Float) -> Unit,
     onToggleScreenShield: (Boolean) -> Unit,
     onToggleAutoLock: (Boolean) -> Unit,
+    onChangeInactivityTimeout: (Int) -> Unit,
+    onToggleAutoPromptBiometric: (Boolean) -> Unit,
+    onToggleBiometricUnlock: (Boolean, (Boolean, String) -> Unit) -> Unit,
+    onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var updateInfo by remember { mutableStateOf<MobileUpdateInfo?>(null) }
+    var auditReport by remember { mutableStateOf<MobileIntegrityReport?>(null) }
+    var auditing by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -1920,12 +2117,76 @@ private fun SettingsAndUpdaterDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.92f),
         containerColor = palette.panel,
-        title = { Text("MV Mobile Settings (v${GitHubUpdater.CURRENT_VERSION})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+        title = { Text("MV Security & Settings (v${GitHubUpdater.CURRENT_VERSION})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Hardware Fingerprint / Biometric Unlock
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Fingerprint / Screen-Lock Unlock", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            when {
+                                biometricCapability == BiometricCapability.UNAVAILABLE -> "No fingerprint/screen lock enrolled on phone"
+                                biometricEnrolled -> "Hardware KeyStore AES-256-GCM active"
+                                else -> "Tap to bind phone fingerprint to vault"
+                            },
+                            color = if (biometricEnrolled) palette.primary else palette.muted,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                    Switch(
+                        enabled = biometricCapability != BiometricCapability.UNAVAILABLE,
+                        checked = biometricEnrolled,
+                        onCheckedChange = { wantEnable ->
+                            onToggleBiometricUnlock(wantEnable) { _, msg -> onToast(msg) }
+                        }
+                    )
+                }
+
+                if (biometricEnrolled) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Auto-Prompt Fingerprint on Lock", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                            Text("Open fingerprint prompt automatically at lock screen", color = palette.muted, fontSize = 12.sp)
+                        }
+                        Switch(checked = autoPromptBiometric, onCheckedChange = onToggleAutoPromptBiometric)
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Auto-Lock When Leaving App", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Locks & wipes clipboard immediately on app switch", color = palette.muted, fontSize = 12.5.sp)
+                    }
+                    Switch(checked = autoLockOnLeave, onCheckedChange = onToggleAutoLock)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Anti-Screenshot Shield", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Blocks screenshots & AI vision capture (FLAG_SECURE)", color = palette.muted, fontSize = 12.5.sp)
+                    }
+                    Switch(checked = screenShieldEnabled, onCheckedChange = onToggleScreenShield)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Inactivity Auto-Lock Timer", color = palette.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(60 to "1m", 120 to "2m", 300 to "5m", 900 to "15m", 0 to "Off")) { (sec, lbl) ->
+                            FilterChip(
+                                selected = inactivityTimeoutSec == sec,
+                                onClick = { onChangeInactivityTimeout(sec) },
+                                label = { Text(lbl, fontSize = 13.sp) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = palette.border)
+
                 Text("Matrix Theme", color = palette.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(MV_THEMES) { th ->
@@ -1942,24 +2203,41 @@ private fun SettingsAndUpdaterDialog(
                     Slider(value = fxIntensity, onValueChange = onFxChange, valueRange = 0f..0.42f)
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Auto-Lock When Leaving App", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text("Locks immediately when switching apps or locking screen", color = palette.muted, fontSize = 12.5.sp)
-                    }
-                    Switch(checked = autoLockOnLeave, onCheckedChange = onToggleAutoLock)
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Anti-Screenshot Shield", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text("Blocks screenshots & AI vision capture (FLAG_SECURE)", color = palette.muted, fontSize = 12.5.sp)
-                    }
-                    Switch(checked = screenShieldEnabled, onCheckedChange = onToggleScreenShield)
-                }
-
                 HorizontalDivider(color = palette.border)
-                Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
+
+                // Cryptographic Vault Integrity Audit
+                OutlinedButton(
+                    enabled = !auditing,
+                    onClick = {
+                        scope.launch {
+                            auditing = true
+                            try {
+                                auditReport = repo.runIntegrityAudit(manifest)
+                            } finally {
+                                auditing = false
+                            }
+                        }
+                    },
+                    border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                ) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = palette.sky, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (auditing) "Verifying Blobs..." else "Run Vault Integrity Audit", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                val rep = auditReport
+                if (rep != null) {
+                    Text(
+                        "Audit: ${rep.verifiedBlobs}/${rep.totalBlobs} verified · ${rep.missingBlobs} missing · ${rep.corruptedBlobs} corrupted",
+                        color = if (rep.missingBlobs == 0 && rep.corruptedBlobs == 0) palette.primaryBright else palette.danger,
+                        fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
 
                 if (err != null) Text(err!!, color = palette.danger, fontSize = 13.sp)
                 val info = updateInfo

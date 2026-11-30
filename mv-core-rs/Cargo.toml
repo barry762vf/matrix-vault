@@ -1,6 +1,6 @@
 [package]
 name = "mv_core"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "MV — Matrix Vault native Rust zero-knowledge cryptography core (AES-256-GCM, PBKDF2-SHA256, HKDF-SHA256, HMAC-SHA256, Zeroize)"
 

@@ -15,7 +15,6 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
@@ -23,21 +22,34 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.mv.vault.crypto.BiometricCapability
+import com.mv.vault.crypto.BiometricVaultAuth
 import com.mv.vault.data.MvFilePayload
 import com.mv.vault.data.MvItem
+import com.mv.vault.data.MvManifest
 import com.mv.vault.data.VaultRepository
 import com.mv.vault.sync.MvDropEngine
 import com.mv.vault.ui.MvMobileApp
 import java.time.Instant
 import java.util.UUID
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private lateinit var repo: VaultRepository
     private lateinit var dropEngine: MvDropEngine
 
     private var screenShieldEnabled by mutableStateOf(true)
     private var autoLockOnLeave by mutableStateOf(true)
+    private var inactivityTimeoutSec by mutableIntStateOf(300)
+    private var autoPromptBiometric by mutableStateOf(true)
+
+    private var biometricCapability by mutableStateOf(BiometricCapability.UNAVAILABLE)
+    private var biometricEnrolled by mutableStateOf(false)
+
     private var hasCameraPermission by mutableStateOf(false)
+    private var hasBluetoothPermission by mutableStateOf(true)
+    private var clipboardRemainingSec by mutableIntStateOf(0)
+
     private var lockSignal by mutableIntStateOf(0)
     private var importedItemState by mutableStateOf<MvItem?>(null)
     private var importedMvDropJson by mutableStateOf<String?>(null)
@@ -45,7 +57,7 @@ class MainActivity : ComponentActivity() {
     private var suppressNextBackgroundLock = false
 
     private val clipHandler = Handler(Looper.getMainLooper())
-    private var clipClearRunnable: Runnable? = null
+    private var clipTickRunnable: Runnable? = null
 
     private val mvDropImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -108,22 +120,52 @@ class MainActivity : ComponentActivity() {
     private val btPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             suppressNextBackgroundLock = false
+            refreshPermissions()
         }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
-
-        repo = VaultRepository(applicationContext)
-        dropEngine = MvDropEngine(repo)
+    private fun refreshPermissions() {
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
+        hasBluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        biometricCapability = BiometricVaultAuth.checkCapability(this)
+        biometricEnrolled = BiometricVaultAuth.isEnrolled(this)
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    private fun applyScreenShield(enable: Boolean) {
+        screenShieldEnabled = enable
+        repo.setScreenShieldEnabled(enable)
+        if (enable) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        repo = VaultRepository(applicationContext)
+        dropEngine = MvDropEngine(repo)
+
+        screenShieldEnabled = repo.getScreenShieldEnabled()
+        autoLockOnLeave = repo.getAutoLockOnLeave()
+        inactivityTimeoutSec = repo.getInactivityTimeoutSec()
+        autoPromptBiometric = repo.getAutoPromptBiometric()
+        applyScreenShield(screenShieldEnabled)
+
+        refreshPermissions()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermission) {
             suppressNextBackgroundLock = true
             btPermLauncher.launch(
                 arrayOf(
@@ -141,19 +183,82 @@ class MainActivity : ComponentActivity() {
                 lockSignal = lockSignal,
                 screenShieldEnabled = screenShieldEnabled,
                 autoLockOnLeave = autoLockOnLeave,
-                onToggleScreenShield = { enable ->
-                    screenShieldEnabled = enable
-                    if (enable) {
-                        window.setFlags(
-                            WindowManager.LayoutParams.FLAG_SECURE,
-                            WindowManager.LayoutParams.FLAG_SECURE
-                        )
+                inactivityTimeoutSec = inactivityTimeoutSec,
+                autoPromptBiometric = autoPromptBiometric,
+                biometricCapability = biometricCapability,
+                biometricEnrolled = biometricEnrolled,
+                hasCameraPermission = hasCameraPermission,
+                hasBluetoothPermission = hasBluetoothPermission,
+                clipboardRemainingSec = clipboardRemainingSec,
+                onToggleScreenShield = { applyScreenShield(it) },
+                onToggleAutoLockOnLeave = {
+                    autoLockOnLeave = it
+                    repo.setAutoLockOnLeave(it)
+                },
+                onChangeInactivityTimeout = { sec ->
+                    inactivityTimeoutSec = sec
+                    repo.setInactivityTimeoutSec(sec)
+                },
+                onToggleAutoPromptBiometric = { en ->
+                    autoPromptBiometric = en
+                    repo.setAutoPromptBiometric(en)
+                },
+                onUnlockWithBiometric = { onUnlocked, onErr ->
+                    suppressNextBackgroundLock = true
+                    BiometricVaultAuth.promptUnlockWithBiometric(
+                        activity = this,
+                        onUnlocked = { mvk, blobId ->
+                            suppressNextBackgroundLock = false
+                            try {
+                                val loaded = repo.unlockWithRawMvk(mvk, blobId)
+                                mvk.fill(0)
+                                onUnlocked(loaded)
+                            } catch (e: Exception) {
+                                mvk.fill(0)
+                                onErr(e.message ?: "Could not decrypt vault")
+                            }
+                        },
+                        onError = { msg ->
+                            suppressNextBackgroundLock = false
+                            biometricEnrolled = BiometricVaultAuth.isEnrolled(this)
+                            onErr(msg)
+                        }
+                    )
+                },
+                onToggleBiometricUnlock = { enable, onResult ->
+                    if (!enable) {
+                        BiometricVaultAuth.clearEnrollment(this)
+                        biometricEnrolled = false
+                        onResult(false, "Fingerprint unlock disabled & KeyStore key wiped")
                     } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        val exported = repo.exportPrimarySessionForBiometric()
+                        if (exported == null) {
+                            onResult(false, "Fingerprint unlock requires primary vault unlock")
+                        } else {
+                            val (mvk, manifestBlobId) = exported
+                            suppressNextBackgroundLock = true
+                            BiometricVaultAuth.promptEnableBiometric(
+                                activity = this,
+                                mvk = mvk,
+                                manifestBlobId = manifestBlobId,
+                                onSuccess = {
+                                    mvk.fill(0)
+                                    suppressNextBackgroundLock = false
+                                    biometricEnrolled = BiometricVaultAuth.isEnrolled(this)
+                                    onResult(true, "Fingerprint unlock enabled via hardware KeyStore")
+                                },
+                                onError = { msg ->
+                                    mvk.fill(0)
+                                    suppressNextBackgroundLock = false
+                                    biometricEnrolled = BiometricVaultAuth.isEnrolled(this)
+                                    onResult(false, msg)
+                                }
+                            )
+                        }
                     }
                 },
-                onToggleAutoLockOnLeave = { autoLockOnLeave = it },
                 onCopySensitive = { secret, label -> copySensitiveWithAutoWipe(secret, label) },
+                onClearClipboardNow = { clearClipboardImmediate() },
                 onPickFileToImport = {
                     suppressNextBackgroundLock = true
                     filePickerLauncher.launch(arrayOf("*/*"))
@@ -162,7 +267,18 @@ class MainActivity : ComponentActivity() {
                     suppressNextBackgroundLock = true
                     cameraPermLauncher.launch(Manifest.permission.CAMERA)
                 },
-                hasCameraPermission = hasCameraPermission,
+                onRequestBluetoothPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        suppressNextBackgroundLock = true
+                        btPermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.BLUETOOTH_CONNECT,
+                                Manifest.permission.BLUETOOTH_SCAN,
+                                Manifest.permission.BLUETOOTH_ADVERTISE
+                            )
+                        )
+                    }
+                },
                 onOpenUrl = { url ->
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -185,6 +301,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshPermissions()
+    }
+
     /** Instant Zero-Knowledge Auto-Lock whenever someone leaves MV Mobile or locks the screen! */
     override fun onStop() {
         super.onStop()
@@ -197,7 +318,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun clearClipboardImmediate() {
-        clipClearRunnable?.let { clipHandler.removeCallbacks(it) }
+        clipTickRunnable?.let { clipHandler.removeCallbacks(it) }
+        clipTickRunnable = null
+        clipboardRemainingSec = 0
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -218,15 +341,26 @@ class MainActivity : ComponentActivity() {
             }
         }
         cm.setPrimaryClip(clip)
-        clipClearRunnable?.let { clipHandler.removeCallbacks(it) }
-        val r = Runnable { clearClipboardImmediate() }
-        clipClearRunnable = r
-        clipHandler.postDelayed(r, 20_000L)
+        clipTickRunnable?.let { clipHandler.removeCallbacks(it) }
+        clipboardRemainingSec = 20
+        val ticker = object : Runnable {
+            override fun run() {
+                if (clipboardRemainingSec <= 1) {
+                    clearClipboardImmediate()
+                } else {
+                    clipboardRemainingSec -= 1
+                    clipHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        clipTickRunnable = ticker
+        clipHandler.postDelayed(ticker, 1000L)
     }
 
     override fun onDestroy() {
         dropEngine.stopHostSession()
         repo.lock()
+        clearClipboardImmediate()
         super.onDestroy()
     }
 }

@@ -553,10 +553,10 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                       <Wifi size={14} className="text-emerald-400 shrink-0" />
                       <div className="min-w-0">
                         <div className="font-semibold text-white truncate">
-                          Wi-Fi + USB {sessionInfo.usbBridgeActive ? '(USB ON)' : 'Ready'}
+                          Wi-Fi + Discovery + {sessionInfo.usbBridgeActive ? 'USB ON' : 'USB Ready'}
                         </div>
                         <div className="font-mono text-[10px] opacity-80 truncate">
-                          {sessionInfo.hostIp}:{sessionInfo.port}
+                          {sessionInfo.hostIp}:{sessionInfo.port} · LAN Radar :45822
                         </div>
                       </div>
                     </div>
@@ -660,7 +660,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     </li>
                     <li>
                       <strong className="text-emerald-300">Wi-Fi / Hotspot Auto-Sync:</strong>{' '}
-                      Same Wi-Fi/Hotspot + click <strong>Allow Firewall</strong> once, then scan QR.
+                      Same Wi-Fi/Hotspot + click <strong>Allow Firewall</strong> once, then scan QR or tap <strong>Scan Nearby PCs</strong> on Android!
                     </li>
                     <li>
                       <strong className="text-amber-300">USB Cable Direct (100+ MB/s):</strong>{' '}

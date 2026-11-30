@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Local LAN / USB loopback MV Drop tunnels carry AES-256-GCM encrypted envelopes -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- All remote GitHub updater requests are strictly HTTPS-only -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+    </domain-config>
+</network-security-config>

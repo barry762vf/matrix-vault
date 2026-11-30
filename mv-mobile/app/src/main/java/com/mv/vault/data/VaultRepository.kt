@@ -1,6 +1,7 @@
 package com.mv.vault.data
 
 import android.content.Context
+import com.mv.vault.crypto.BiometricVaultAuth
 import com.mv.vault.crypto.MvVaultCrypto
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,14 +9,22 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 
+data class MobileIntegrityReport(
+    val totalBlobs: Int,
+    val verifiedBlobs: Int,
+    val missingBlobs: Int,
+    val corruptedBlobs: Int
+)
+
 /**
  * Zero-Knowledge Encrypted Local Vault Repository for MV Mobile.
  * Zero plaintext filenames, folders, notes, or passwords are ever written to Android storage.
  */
-class VaultRepository(context: Context) {
+class VaultRepository(private val context: Context) {
     private val vaultDir = File(context.filesDir, "mv_vault").apply { mkdirs() }
     private val blobsDir = File(vaultDir, "blobs").apply { mkdirs() }
     private val headerFile = File(vaultDir, "vault_header.json")
+    private val prefs = context.getSharedPreferences("mv_security_prefs", Context.MODE_PRIVATE)
 
     private var activeMvk: ByteArray? = null
     private var activeManifestBlobId: String? = null
@@ -72,11 +81,18 @@ class VaultRepository(context: Context) {
         activeMvk = primaryMvk
         activeManifestBlobId = primaryManifestId
         activeRole = "primary"
+        resetFailedUnlockAttempts()
         return primaryManifest
     }
 
     fun unlockVault(password: String): MvManifest {
         require(headerFile.exists()) { "No vault found" }
+        val remainingMs = getLockoutRemainingMs()
+        if (remainingMs > 0) {
+            val secs = ((remainingMs + 999L) / 1000L).toInt()
+            throw IllegalStateException("Too many failed attempts — wait ${secs}s before trying again")
+        }
+
         val header = JSONObject(headerFile.readText())
         val slots = header.getJSONArray("slots")
 
@@ -98,6 +114,7 @@ class VaultRepository(context: Context) {
                 activeMvk = mvk
                 activeManifestBlobId = manifestId
                 activeRole = role
+                resetFailedUnlockAttempts()
                 return manifest
             } catch (_: Exception) {
                 // Try next slot
@@ -105,7 +122,119 @@ class VaultRepository(context: Context) {
                 kek.fill(0)
             }
         }
-        throw IllegalArgumentException("Access denied — invalid password")
+        val (attempts, lockoutMs) = recordFailedUnlockAttempt()
+        if (lockoutMs > 0) {
+            val secs = (lockoutMs / 1000L).toInt()
+            throw IllegalArgumentException("Access denied ($attempts failed) — locked for ${secs}s")
+        }
+        throw IllegalArgumentException("Access denied — invalid password ($attempts failed)")
+    }
+
+    /** Only exports primary vault key for hardware KeyStore wrapping (never exposes duress slot). */
+    fun exportPrimarySessionForBiometric(): Pair<ByteArray, String>? {
+        val mvk = activeMvk ?: return null
+        val id = activeManifestBlobId ?: return null
+        if (activeRole != "primary") return null
+        return mvk.copyOf() to id
+    }
+
+    fun unlockWithRawMvk(mvk: ByteArray, manifestBlobId: String): MvManifest {
+        val manifestBytes = readEncryptedBlob(mvk, manifestBlobId)
+        val manifest = MvManifest.fromJson(JSONObject(String(manifestBytes, Charsets.UTF_8)))
+        manifestBytes.fill(0)
+        activeMvk?.fill(0)
+        activeMvk = mvk.copyOf()
+        activeManifestBlobId = manifestBlobId
+        activeRole = "primary"
+        resetFailedUnlockAttempts()
+        return manifest
+    }
+
+    fun getFailedAttempts(): Int = prefs.getInt("failed_attempts", 0)
+
+    fun getLockoutRemainingMs(): Long {
+        val until = prefs.getLong("lockout_until_ms", 0L)
+        val rem = until - System.currentTimeMillis()
+        return if (rem > 0L) rem else 0L
+    }
+
+    fun recordFailedUnlockAttempt(): Pair<Int, Long> {
+        val attempts = prefs.getInt("failed_attempts", 0) + 1
+        val lockoutMs = when {
+            attempts >= 8 -> 300_000L
+            attempts >= 5 -> 60_000L
+            attempts >= 3 -> 15_000L
+            else -> 0L
+        }
+        val until = if (lockoutMs > 0L) System.currentTimeMillis() + lockoutMs else 0L
+        prefs.edit()
+            .putInt("failed_attempts", attempts)
+            .putLong("lockout_until_ms", until)
+            .apply()
+        if (attempts >= 5) {
+            BiometricVaultAuth.clearEnrollment(context)
+        }
+        return attempts to lockoutMs
+    }
+
+    fun resetFailedUnlockAttempts() {
+        prefs.edit()
+            .putInt("failed_attempts", 0)
+            .putLong("lockout_until_ms", 0L)
+            .apply()
+    }
+
+    fun getAutoLockOnLeave(): Boolean = prefs.getBoolean("auto_lock_leave", true)
+    fun setAutoLockOnLeave(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_lock_leave", enabled).apply()
+    }
+
+    fun getInactivityTimeoutSec(): Int = prefs.getInt("inactivity_sec", 300)
+    fun setInactivityTimeoutSec(sec: Int) {
+        prefs.edit().putInt("inactivity_sec", sec).apply()
+    }
+
+    fun getScreenShieldEnabled(): Boolean = prefs.getBoolean("screen_shield", true)
+    fun setScreenShieldEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("screen_shield", enabled).apply()
+    }
+
+    fun getAutoPromptBiometric(): Boolean = prefs.getBoolean("auto_prompt_bio", true)
+    fun setAutoPromptBiometric(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_prompt_bio", enabled).apply()
+    }
+
+    fun runIntegrityAudit(manifest: MvManifest): MobileIntegrityReport {
+        val mvk = activeMvk ?: error("Vault locked")
+        val seen = HashSet<String>()
+        var total = 0
+        var verified = 0
+        var missing = 0
+        var corrupted = 0
+
+        for (item in manifest.items) {
+            val payload = item.file ?: continue
+            if (!seen.add(payload.blobId)) continue
+            total++
+            val f = File(blobsDir, "${payload.blobId}.mvb")
+            if (!f.exists()) {
+                missing++
+                continue
+            }
+            try {
+                val plain = readEncryptedBlob(mvk, payload.blobId)
+                val actualSha = MvVaultCrypto.sha256Hex(plain)
+                plain.fill(0)
+                if (payload.sha256.isBlank() || actualSha.equals(payload.sha256, ignoreCase = true)) {
+                    verified++
+                } else {
+                    corrupted++
+                }
+            } catch (_: Exception) {
+                corrupted++
+            }
+        }
+        return MobileIntegrityReport(total, verified, missing, corrupted)
     }
 
     fun saveManifest(manifest: MvManifest) {

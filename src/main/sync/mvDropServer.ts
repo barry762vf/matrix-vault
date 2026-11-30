@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -25,6 +26,7 @@ import type { VaultFolder, VaultItem } from '../../shared/types';
 import type { VaultManager } from '../vault/vaultManager';
 
 export const MV_DROP_DEFAULT_PORT = 45821;
+export const MV_DROP_DISCOVERY_PORT = 45822;
 
 export interface MvDropSessionInfo {
   active: boolean;
@@ -157,6 +159,7 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 200 * 1024 * 1024): 
 
 export class MvDropServer {
   private server: http.Server | null = null;
+  private discoverySocket: dgram.Socket | null = null;
   private sessionId = '';
   private pairingCode = '';
   private includeCodeInQr = true;
@@ -341,12 +344,15 @@ export class MvDropServer {
     const activePort = this.port || MV_DROP_DEFAULT_PORT;
     const progRule = 'MV Matrix Vault (MV Drop App)';
     const portRule = `MV Matrix Vault (MV Drop TCP ${activePort})`;
+    const udpRule = `MV Matrix Vault (MV Drop UDP ${MV_DROP_DISCOVERY_PORT})`;
     return new Promise((resolve) => {
       const cmd = [
         `netsh advfirewall firewall delete rule name="${progRule}" >nul 2>&1`,
         `netsh advfirewall firewall delete rule name="${portRule}" >nul 2>&1`,
+        `netsh advfirewall firewall delete rule name="${udpRule}" >nul 2>&1`,
         `netsh advfirewall firewall add rule name="${progRule}" dir=in action=allow program="${exePath}" enable=yes profile=private,public,domain`,
         `netsh advfirewall firewall add rule name="${portRule}" dir=in action=allow protocol=TCP localport=${activePort} enable=yes profile=private,public,domain`,
+        `netsh advfirewall firewall add rule name="${udpRule}" dir=in action=allow protocol=UDP localport=${MV_DROP_DISCOVERY_PORT} enable=yes profile=private,public,domain`,
       ].join(' & ');
       execFile(
         'powershell.exe',
@@ -365,7 +371,7 @@ export class MvDropServer {
           } else {
             resolve({
               ok: true,
-              message: `Windows Firewall enabled for MV Drop (App + TCP port ${activePort})!`,
+              message: `Windows Firewall enabled for MV Drop (App + TCP ${activePort} + UDP ${MV_DROP_DISCOVERY_PORT})!`,
             });
           }
         }
@@ -469,6 +475,9 @@ export class MvDropServer {
     };
     if (this.btActive && this.btMac) {
       payloadObj.bt = this.btMac;
+      if (this.btChannel != null) {
+        payloadObj.btCh = this.btChannel;
+      }
     }
     if (this.includeCodeInQr) {
       payloadObj.c = this.pairingCode;
@@ -787,6 +796,7 @@ export class MvDropServer {
 
     // Launch Native Windows Bluetooth RFCOMM QuickShare bridge (zero Wi-Fi needed!)
     await this.startBluetoothBridge(this.port);
+    this.startUdpDiscoveryResponder(deviceName);
     await this.rebuildQr();
 
     const expDate = new Date(Date.now() + 15 * 60 * 1000);
@@ -1030,7 +1040,49 @@ export class MvDropServer {
     this.pendingOffers.delete(offerId);
   }
 
+  /** Zero-knowledge UDP LAN Nearby PC Discovery responder (never exposes pairing code). */
+  private startUdpDiscoveryResponder(deviceName: string): void {
+    this.stopUdpDiscoveryResponder();
+    try {
+      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      this.discoverySocket = sock;
+      sock.on('error', () => {
+        // Ignore bind conflicts cleanly
+      });
+      sock.on('message', (msg, rinfo) => {
+        if (msg.toString('utf8').trim() !== 'MV-DISCOVER-V1') return;
+        const reply = JSON.stringify({
+          v: 2,
+          d: deviceName,
+          h: this.hostIp,
+          ips: this.allLocalIps.slice(0, 6),
+          p: this.port,
+          bt: this.btActive ? this.btMac : null,
+          btCh: this.btActive ? this.btChannel : null,
+          s: this.sessionId,
+        });
+        const buf = Buffer.from(reply, 'utf8');
+        sock.send(buf, 0, buf.length, rinfo.port, rinfo.address, () => {});
+      });
+      sock.bind(MV_DROP_DISCOVERY_PORT, '0.0.0.0');
+    } catch {
+      // Optional LAN discovery
+    }
+  }
+
+  private stopUdpDiscoveryResponder(): void {
+    if (this.discoverySocket) {
+      try {
+        this.discoverySocket.close();
+      } catch {
+        // Ignore close error
+      }
+      this.discoverySocket = null;
+    }
+  }
+
   public stopSession(): void {
+    this.stopUdpDiscoveryResponder();
     this.stopBluetoothBridge();
     this.usbBridgeActive = false;
     if (this.expiryTimer) {

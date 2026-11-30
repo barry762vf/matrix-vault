@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.1.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-v1.1.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.2.0.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v1.2.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.1.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-v1.1.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.2.0.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v1.2.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,12 +34,12 @@
 
 ---
 
-## Direct Downloads (v1.1.0)
+## Direct Downloads (v1.2.0)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `MV-Setup-1.1.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.1.0.exe) | 1-Scan QR Auto-Sync · Smart Wi-Fi IP & Firewall helper |
-| **Android (8.0+)** | `MV-Mobile-1.1.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.1.0.apk) | Native **Rust** Crypto Core (`libmv_core.so`) · Camera QR Scanner · Auto-Lock on Leave |
+| **Windows 10 / 11 (x64)** | `MV-Setup-1.2.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.2.0.exe) | Native Rust Bluetooth RFCOMM Bridge + LAN Radar (`:45822`) + USB Bridge |
+| **Android (8.0+)** | `MV-Mobile-1.2.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.2.0.apk) | Hardware **Fingerprint Unlock** (AndroidKeyStore) · **Rust** Core (`libmv_core.so`) · Full Notes Editor |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally before installing |
 
 <details>
@@ -47,8 +47,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-1.1.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-1.1.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-1.2.0.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.2.0.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>
@@ -75,14 +75,14 @@ Most privacy apps force you to choose between a **password manager**, an **encry
 
 ### 1. Zero-Knowledge Encryption (Desktop & Android)
 - **Zero Disk Leakage:** Every file is split into **1 MB chunks** encrypted with **AES-256-GCM** (unique per-chunk IV, AAD binding, and HKDF-SHA256 subkeys). Videos, audio, PDFs, and photos stream strictly in **RAM** (`mv-stream://`) — never extracted to `%TEMP%`.
-- **Master + Duress Decoy Password:** Unlocking with your decoy password opens a completely separate, innocent vault while your real vault stays cryptographically indistinguishable.
+- **Master + Duress Decoy Password + Hardware Fingerprint Unlock:** Unlocking with your decoy password opens a completely separate, innocent vault while your real vault stays cryptographically indistinguishable. On Android, opt-in **Hardware Fingerprint / Screen-Lock Unlock** wraps the primary vault key inside AndroidKeyStore AES-256-GCM (with brute-force lockout & automatic wipe after 5 failed attempts, inactivity timer, and Vault Integrity Audit).
 - **Anti-Screenshot & Anti-AI Shield:** Uses Windows `setContentProtection(true)` and Android `FLAG_SECURE` so screen capture tools and AI screen readers see a solid black screen.
-- **Hardened Clipboard Auto-Wipe:** Excludes copied secrets from Windows 10/11 Clipboard History (`Win+V`) & Cloud Sync, flags Android 13+ clips as `EXTRA_IS_SENSITIVE`, and wipes automatically on countdown or lock.
+- **Hardened Clipboard Auto-Wipe:** Excludes copied secrets from Windows 10/11 Clipboard History (`Win+V`) & Cloud Sync, flags Android 13+ clips as `EXTRA_IS_SENSITIVE`, shows a live countdown pill (`Clip 20s ×`), and wipes automatically on countdown or lock.
 - **Per-Folder PIN Lock:** Right-click any folder to seal it with a secondary PIN that automatically re-locks whenever MV locks.
 - **Safe Move from PC + Return-to-PC:** Import or safely move files/folders from disk with SHA-256 verification before removing originals (OS/system directories are strictly blocked), complete with an encrypted Transaction Log and 1-click **Return to PC**.
 
 ### 2. MV Drop — Private PC ↔ Phone QuickShare (Zero Cloud)
-Transfer files, folders, photos, passwords, contacts, and notes directly between **MV Desktop** and **MV Mobile** over **Local Wi-Fi, Phone Hotspot, Bluetooth Tether, or Android Bluetooth RFCOMM**:
+Transfer files, folders, photos, passwords, contacts, and notes directly between **MV Desktop** and **MV Mobile** over **Native Windows ↔ Android Bluetooth RFCOMM** (works with ZERO Wi-Fi!), **Wi-Fi / Hotspot LAN Discovery (`:45822`)**, **USB Cable Direct (`adb reverse`)**, or **Air-Gapped `.mvdrop` Transfer Files**:
 
 ```mermaid
 sequenceDiagram
