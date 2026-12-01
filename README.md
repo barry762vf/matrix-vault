@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.2.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-v1.2.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.3.0.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v1.3.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.2.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-v1.2.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.3.0.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v1.3.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,12 +34,12 @@
 
 ---
 
-## Direct Downloads (v1.2.0)
+## Direct Downloads (v1.3.0)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `MV-Setup-1.2.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.2.0.exe) | Native Rust Bluetooth RFCOMM Bridge + LAN Radar (`:45822`) + USB Bridge |
-| **Android (8.0+)** | `MV-Mobile-1.2.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.2.0.apk) | Hardware **Fingerprint Unlock** (AndroidKeyStore) · **Rust** Core (`libmv_core.so`) · Full Notes Editor |
+| **Windows 10 / 11 (x64)** | `MV-Setup-1.3.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.3.0.exe) | Smart Delta Updater (`~2.3 MB` in-app patch / HTTP Range blockmap) · Bluetooth Bridge + LAN Radar (`:45822`) |
+| **Android (8.0+)** | `MV-Mobile-1.3.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.3.0.apk) | Smart Delta Updater (`~2.7 MB` in-app patch) · Hardware **Fingerprint Unlock** · **Rust** Core (`libmv_core.so`) |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally before installing |
 
 <details>
@@ -47,8 +47,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-1.2.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-1.2.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-1.3.0.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.3.0.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>
@@ -107,8 +107,9 @@ sequenceDiagram
 - **10 Offline Artifact Viewers:** Photo Book (2-page flipbook), HiDPI PDF Book (2-page + Night Ink + bookmarks), PowerPoint `.pptx` Slide Book, Editable Clipped Excel `.xlsx`/`.csv` Sheet, Sandboxed Offline HTML/SVG Browser, RAM `.zip` Archive Inspector, Bound Word/Code Notebook, and Custom CRT Video/Audio Player.
 - **Productivity Shortcuts:** Apple-style **Spotlight Search** in the titlebar, `Ctrl+K` Command Palette, `Ctrl+N` unified **Creation Studio**, **Spacebar Quick Look**, `Ctrl+Shift+L` Panic Lock, and `Ctrl+Shift+H` Stealth System Tray.
 
-### 4. Privacy-First Updates
-MV **never phones home silently**. Both apps stay 100% offline unless you manually click **Check for Updates** (or explicitly enable the opt-in toggle in Settings), which queries only the public GitHub Releases API and displays the release's `SHA-256` checksum.
+### 4. Privacy-First Smart Differential (Delta) Updates
+MV **never phones home silently**. Both apps stay 100% offline unless you manually click **Check for Updates** (or explicitly enable the opt-in toggle on PC), which queries only the public GitHub Releases API:
+- **Existing Users Download Only What Changed (`MVPTCH01`):** Instead of re-downloading the full installer or APK every release, MV compares your installed base SHA-256 and downloads only the compact differential patch (`~2.3 MB` on Windows, `~2.7 MB` on Android — saving ~89–97% bandwidth), reconstructs the update locally, and verifies exact `SHA-256` integrity before applying or falling back cleanly to the full installer!
 
 ---
 

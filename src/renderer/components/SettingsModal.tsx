@@ -23,7 +23,12 @@ import type {
   VaultSettings,
   VaultTransaction,
 } from '../../shared/types';
-import { MV_CURRENT_VERSION, MV_GITHUB_REPO, type GitHubUpdateCheckResult } from '../../shared/updater';
+import {
+  MV_CURRENT_VERSION,
+  MV_GITHUB_REPO,
+  type GitHubUpdateCheckResult,
+  type MvUpdateProgressEvent,
+} from '../../shared/updater';
 import { BUILTIN_THEMES } from '../registries/themeRegistry';
 import { formatBytes } from '../registries/viewerRegistry';
 import { retroSfx } from '../audio/retroSfx';
@@ -94,6 +99,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [busyTxId, setBusyTxId] = useState<string | null>(null);
   const [showThemeCreator, setShowThemeCreator] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<MvUpdateProgressEvent | null>(null);
+
+  useEffect(() => {
+    const off = window.mvApi.onUpdateProgress((ev) => {
+      setUpdateProgress(ev);
+    });
+    return () => off();
+  }, []);
 
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
@@ -245,7 +259,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="px-3 pt-3 border-t border-[var(--mv-border)] text-[11px] text-[var(--mv-text-muted)] space-y-1">
-            <div className="font-medium text-white/80">MV Vault v1.0.0</div>
+            <div className="font-medium text-white/80">MV Vault v{MV_CURRENT_VERSION}</div>
             {memStats && <div>Backend RAM: {memStats.rssMb} MB</div>}
           </div>
         </aside>
@@ -610,7 +624,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {updateCheck && (
-                    <div className="rounded-lg border border-[var(--mv-border)] bg-black/40 p-3 space-y-2 text-xs">
+                    <div className="rounded-lg border border-[var(--mv-border)] bg-black/40 p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span
                           className={
@@ -631,22 +645,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <ExternalLink size={11} /> Release Page
                         </button>
                       </div>
+                      {updateCheck.updateAvailable &&
+                        updateCheck.windowsDeltaMode !== 'full' &&
+                        updateCheck.windowsDeltaSize && (
+                          <div className="px-2.5 py-1.5 rounded-md bg-emerald-500/12 border border-emerald-400/35 text-emerald-200 font-mono text-[11px]">
+                            Smart Delta ({updateCheck.windowsDeltaMode}):{' '}
+                            <strong>{formatBytes(updateCheck.windowsDeltaSize)}</strong>
+                            {updateCheck.windowsSavedPercent != null && updateCheck.windowsFullSize
+                              ? ` · saves ${updateCheck.windowsSavedPercent}% vs ${formatBytes(updateCheck.windowsFullSize)}`
+                              : ''}
+                          </div>
+                        )}
                       {updateCheck.windowsSha256 && (
                         <div className="font-mono text-[10px] text-[var(--mv-text-muted)] break-all">
                           SHA-256: {updateCheck.windowsSha256}
                         </div>
                       )}
-                      {updateCheck.updateAvailable && updateCheck.windowsAssetUrl && (
-                        <button
-                          type="button"
-                          className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
-                          onClick={() =>
-                            window.mvApi.openExternalUrl(updateCheck.windowsAssetUrl!)
-                          }
-                        >
-                          <Download size={13} /> Download {updateCheck.windowsAssetName || 'Installer'}
-                        </button>
+                      {updateProgress && installingUpdate && (
+                        <div className="space-y-1">
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[var(--mv-primary)] transition-all duration-200"
+                              style={{ width: `${Math.min(100, Math.max(4, updateProgress.percent))}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] font-mono text-emerald-300">
+                            {updateProgress.message}
+                          </div>
+                        </div>
                       )}
+                      {updateCheck.updateAvailable &&
+                        (updateCheck.windowsDeltaUrl || updateCheck.windowsAssetUrl) && (
+                          <button
+                            type="button"
+                            className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
+                            disabled={installingUpdate}
+                            onClick={async () => {
+                              setInstallingUpdate(true);
+                              setNotice(null);
+                              try {
+                                const res = await window.mvApi.installUpdate(updateCheck);
+                                retroSfx.success();
+                                setNotice({ type: 'ok', text: res.message });
+                              } catch (err) {
+                                retroSfx.error();
+                                setNotice({
+                                  type: 'err',
+                                  text: err instanceof Error ? err.message : 'Smart update failed',
+                                });
+                              } finally {
+                                setInstallingUpdate(false);
+                              }
+                            }}
+                          >
+                            <Download size={13} />{' '}
+                            {installingUpdate
+                              ? 'Updating...'
+                              : updateCheck.windowsDeltaMode !== 'full' && updateCheck.windowsDeltaSize
+                                ? `Install Smart Update (${formatBytes(updateCheck.windowsDeltaSize)})`
+                                : `Install Full Update${updateCheck.windowsFullSize ? ` (${formatBytes(updateCheck.windowsFullSize)})` : ''}`}
+                          </button>
+                        )}
                     </div>
                   )}
                 </div>

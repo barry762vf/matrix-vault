@@ -80,6 +80,13 @@ const api: MvElectronApi = {
     return () => ipcRenderer.removeListener('mv:drop-event', listener);
   },
   checkForUpdates: () => ipcRenderer.invoke('mv:checkForUpdates'),
+  installUpdate: (check) => ipcRenderer.invoke('mv:installUpdate', check),
+  onUpdateProgress: (callback) => {
+    const listener = (_evt: Electron.IpcRendererEvent, ev: Parameters<typeof callback>[0]) =>
+      callback(ev);
+    ipcRenderer.on('mv:update-progress', listener);
+    return () => ipcRenderer.removeListener('mv:update-progress', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('mvApi', api);

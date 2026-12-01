@@ -10,7 +10,7 @@ import type {
   VaultManifest,
 } from './types';
 import type { IncomingDropOffer, MvDropSessionInfo } from '../main/sync/mvDropServer';
-import type { GitHubUpdateCheckResult } from './updater';
+import type { GitHubUpdateCheckResult, MvUpdateProgressEvent } from './updater';
 
 export interface MvElectronApi {
   listVaults(): Promise<KnownVaultEntry[]>;
@@ -115,6 +115,8 @@ export interface MvElectronApi {
   mvDropDeclineOffer(offerId: string): Promise<void>;
   onMvDropEvent(callback: (event: string, payload?: unknown) => void): () => void;
   checkForUpdates(): Promise<GitHubUpdateCheckResult>;
+  installUpdate(check: GitHubUpdateCheckResult): Promise<{ ok: boolean; message: string }>;
+  onUpdateProgress(callback: (ev: MvUpdateProgressEvent) => void): () => void;
 }
 
 declare global {

@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -83,6 +84,7 @@ fun MvMobileApp(
     onRequestCameraPermission: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onInstallApkFile: (java.io.File) -> Unit,
     externalImportedItem: MvItem?,
     onExternalImportConsumed: () -> Unit,
     importedMvDropJson: String? = null,
@@ -867,6 +869,7 @@ fun MvMobileApp(
                     onToggleBiometricUnlock = onToggleBiometricUnlock,
                     onToast = { showToast(it) },
                     onOpenUrl = onOpenUrl,
+                    onInstallApkFile = onInstallApkFile,
                     onDismiss = { showSettingsModal = false }
                 )
             }
@@ -2103,12 +2106,17 @@ private fun SettingsAndUpdaterDialog(
     onToggleBiometricUnlock: (Boolean, (Boolean, String) -> Unit) -> Unit,
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onInstallApkFile: (java.io.File) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var updateInfo by remember { mutableStateOf<MobileUpdateInfo?>(null) }
     var auditReport by remember { mutableStateOf<MobileIntegrityReport?>(null) }
     var auditing by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
+    var updatingNow by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateFraction by remember { mutableFloatStateOf(0f) }
     var err by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -2245,26 +2253,98 @@ private fun SettingsAndUpdaterDialog(
                     Text(
                         if (info.updateAvailable) "New release available: v${info.latestVersion}" else "Up to date (v${info.currentVersion})",
                         color = if (info.updateAvailable) palette.primaryBright else Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (info.updateAvailable) {
+                        if (info.deltaPatchUrl != null && info.deltaPatchSize > 0L) {
+                            val deltaMb = "%.1f".format(info.deltaPatchSize / 1048576.0)
+                            val fullMb = "%.1f".format(info.fullApkSize / 1048576.0)
+                            Surface(
+                                color = palette.primary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Smart Delta Update: $deltaMb MB (saves ${info.savedPercent}% vs $fullMb MB full APK)",
+                                    color = palette.primaryBright,
+                                    fontSize = 12.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        if (updatingNow && updateStatusText != null) {
+                            LinearProgressIndicator(
+                                progress = { updateFraction.coerceIn(0.03f, 1f) },
+                                color = palette.primary,
+                                trackColor = palette.bg,
+                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                            )
+                            Text(
+                                updateStatusText!!,
+                                color = palette.primaryBright,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        val btnMb = if (info.deltaPatchUrl != null && info.deltaPatchSize > 0L) {
+                            "%.1f MB".format(info.deltaPatchSize / 1048576.0)
+                        } else if (info.fullApkSize > 0L) {
+                            "%.1f MB".format(info.fullApkSize / 1048576.0)
+                        } else ""
+
                         Button(
-                            onClick = { onOpenUrl(info.apkDownloadUrl ?: info.releaseUrl) },
+                            enabled = !updatingNow,
+                            onClick = {
+                                scope.launch {
+                                    updatingNow = true
+                                    err = null
+                                    updateFraction = 0.05f
+                                    updateStatusText = "Starting update..."
+                                    try {
+                                        val apkFile = GitHubUpdater.downloadAndPrepareUpdateApk(
+                                            context = context,
+                                            info = info
+                                        ) { status, frac ->
+                                            updateStatusText = status
+                                            updateFraction = frac
+                                        }
+                                        updateStatusText = "Launching Android installer..."
+                                        onInstallApkFile(apkFile)
+                                    } catch (e: Exception) {
+                                        err = e.message ?: "Update failed"
+                                    } finally {
+                                        updatingNow = false
+                                    }
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        ) { Text("Download v${info.latestVersion} APK", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                        ) {
+                            Text(
+                                if (updatingNow) "Updating..."
+                                else if (info.deltaPatchUrl != null) "Install Smart Update ($btnMb)"
+                                else "Download & Install v${info.latestVersion} ($btnMb)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                        TextButton(onClick = { onOpenUrl(info.releaseUrl) }) {
+                            Text("Open GitHub Release Page", color = palette.muted, fontSize = 12.5.sp)
+                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                enabled = !checking,
+                enabled = !checking && !updatingNow,
                 onClick = {
                     scope.launch {
                         checking = true; err = null
-                        try { updateInfo = GitHubUpdater.checkLatestRelease() }
+                        try { updateInfo = GitHubUpdater.checkLatestRelease(context) }
                         catch (e: Exception) { err = e.message }
                         finally { checking = false }
                     }

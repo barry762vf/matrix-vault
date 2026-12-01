@@ -24,7 +24,12 @@ import {
   normalizeVersionTag,
   parseSha256Sums,
   type GitHubUpdateCheckResult,
+  type MvReleaseDeltaManifest,
 } from '../shared/updater';
+import {
+  detectBestPcUpdateStrategy,
+  downloadAndInstallPcUpdate,
+} from './updater/pcDeltaUpdater';
 import type { ImportTransferMode, VaultManifest } from '../shared/types';
 
 protocol.registerSchemesAsPrivileged([
@@ -644,6 +649,14 @@ function registerIpcHandlers(): void {
         publishedAt: null,
         windowsAssetUrl: null,
         windowsAssetName: null,
+        windowsFullSize: null,
+        windowsDeltaUrl: null,
+        windowsDeltaName: null,
+        windowsDeltaSize: null,
+        windowsDeltaSha256: null,
+        windowsBlockmapUrl: null,
+        windowsDeltaMode: 'full',
+        windowsSavedPercent: null,
         androidAssetUrl: null,
         androidAssetName: null,
         windowsSha256: null,
@@ -659,13 +672,14 @@ function registerIpcHandlers(): void {
       html_url?: string;
       body?: string;
       published_at?: string;
-      assets?: Array<{ name: string; browser_download_url: string }>;
+      assets?: Array<{ name: string; browser_download_url: string; size?: number }>;
     };
     const latestVersion = normalizeVersionTag(rel.tag_name || currentVersion);
     const assets = rel.assets || [];
     const winAsset = assets.find((a) => /\.exe$/i.test(a.name)) || null;
     const apkAsset = assets.find((a) => /\.apk$/i.test(a.name)) || null;
     const sumsAsset = assets.find((a) => /sha256/i.test(a.name)) || null;
+    const manifestAsset = assets.find((a) => a.name === 'mv-update-manifest.json') || null;
 
     let sums: Record<string, string> = {};
     if (sumsAsset) {
@@ -681,6 +695,22 @@ function registerIpcHandlers(): void {
       }
     }
 
+    let deltaManifest: MvReleaseDeltaManifest | null = null;
+    if (manifestAsset) {
+      try {
+        const mRes = await fetch(manifestAsset.browser_download_url, {
+          headers: { 'User-Agent': `MV-Vault/${currentVersion}` },
+        });
+        if (mRes.ok) {
+          deltaManifest = (await mRes.json()) as MvReleaseDeltaManifest;
+        }
+      } catch {
+        // Optional delta manifest
+      }
+    }
+
+    const pcStrategy = await detectBestPcUpdateStrategy({ assets, manifest: deltaManifest });
+
     return {
       currentVersion,
       latestVersion,
@@ -690,12 +720,34 @@ function registerIpcHandlers(): void {
       publishedAt: rel.published_at || null,
       windowsAssetUrl: winAsset?.browser_download_url || null,
       windowsAssetName: winAsset?.name || null,
+      windowsFullSize: pcStrategy.fullSize,
+      windowsDeltaUrl: pcStrategy.deltaUrl,
+      windowsDeltaName: pcStrategy.deltaName,
+      windowsDeltaSize: pcStrategy.deltaSize,
+      windowsDeltaSha256: pcStrategy.deltaSha256,
+      windowsBlockmapUrl: pcStrategy.blockmapUrl,
+      windowsDeltaMode: pcStrategy.mode,
+      windowsSavedPercent: pcStrategy.savedPercent,
       androidAssetUrl: apkAsset?.browser_download_url || null,
       androidAssetName: apkAsset?.name || null,
-      windowsSha256: winAsset ? sums[winAsset.name] || null : null,
-      androidSha256: apkAsset ? sums[apkAsset.name] || null : null,
+      windowsSha256: (winAsset ? sums[winAsset.name] : null) || deltaManifest?.windows?.fullSha256 || null,
+      androidSha256: (apkAsset ? sums[apkAsset.name] : null) || deltaManifest?.android?.fullSha256 || null,
       checkedAt: new Date().toISOString(),
     };
+  });
+
+  ipcMain.handle('mv:installUpdate', async (_evt, check: GitHubUpdateCheckResult) => {
+    return downloadAndInstallPcUpdate(
+      check,
+      (ev) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('mv:update-progress', ev);
+        }
+      },
+      () => {
+        lockSession('update-restart');
+      }
+    );
   });
 
   ipcMain.handle('mv:openExternalUrl', async (_evt, url: string) => {

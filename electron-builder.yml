@@ -8,6 +8,7 @@ files:
   - dist-electron/**/*
   - build/icon.ico
   - package.json
+  - "!node_modules/**/*"
 extraResources:
   - from: build/mv-bt-bridge.exe
     to: mv-bt-bridge.exe

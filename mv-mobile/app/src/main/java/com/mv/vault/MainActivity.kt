@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import com.mv.vault.crypto.BiometricCapability
 import com.mv.vault.crypto.BiometricVaultAuth
@@ -31,6 +33,7 @@ import com.mv.vault.data.MvManifest
 import com.mv.vault.data.VaultRepository
 import com.mv.vault.sync.MvDropEngine
 import com.mv.vault.ui.MvMobileApp
+import java.io.File
 import java.time.Instant
 import java.util.UUID
 
@@ -284,6 +287,7 @@ class MainActivity : FragmentActivity() {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     } catch (_: Exception) {}
                 },
+                onInstallApkFile = { apkFile -> installUpdateApk(apkFile) },
                 externalImportedItem = importedItemState,
                 onExternalImportConsumed = { importedItemState = null },
                 importedMvDropJson = importedMvDropJson,
@@ -299,6 +303,30 @@ class MainActivity : FragmentActivity() {
                 }
             )
         }
+    }
+
+    private fun installUpdateApk(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            suppressNextBackgroundLock = true
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+        val contentUri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            apkFile
+        )
+        suppressNextBackgroundLock = true
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     override fun onResume() {

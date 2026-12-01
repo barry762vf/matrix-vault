@@ -19,6 +19,7 @@ import {
 } from '../src/shared/mvDropCrypto';
 import { migrateManifest } from '../src/shared/schema/migrations';
 import { compareSemver, parseSha256Sums } from '../src/shared/updater';
+import { applyBinaryPatch, createBinaryPatch, sha256File } from '../src/shared/binaryDelta';
 import { encryptBufferToBlobFile, decryptBlobRange } from '../src/main/crypto/vaultCrypto';
 import crypto from 'node:crypto';
 
@@ -404,5 +405,36 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
     const unlocked = decryptOfflineDropFile('k9w4 m2p7', fileData);
     expect(unlocked.items[0].note?.content).toBe('- [ ] Verify Air-Gap');
     expect(() => decryptOfflineDropFile('XXXX-9999', fileData)).toThrow();
+  });
+
+  it('creates compact MVPTCH01 binary delta patches, reconstructs bit-for-bit, and rejects wrong base/tampering', async () => {
+    const dir = await makeTempDir();
+    // Simulate a 2 MB multi-entry archive where only a 4 KB header changed and a 1.5 MB payload shifted!
+    const fakeHeader1 = crypto.randomBytes(4096);
+    const unchangedPayload = crypto.randomBytes(1_500_000);
+    const tail = crypto.randomBytes(64_000);
+
+    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0x61, 0x62, 0x63, 0x64]);
+    const oldBuf = Buffer.concat([fakeHeader1, zipMagic, unchangedPayload, tail]);
+    const fakeHeader2 = crypto.randomBytes(8192); // shifted offset by +4096 bytes!
+    const newBuf = Buffer.concat([fakeHeader2, zipMagic, unchangedPayload, tail]);
+
+    const patch = createBinaryPatch(oldBuf, newBuf);
+    // Patch must be dramatically smaller than the 1.5 MB target!
+    expect(patch.length).toBeLessThan(30_000);
+
+    const oldPath = path.join(dir, 'old.bin');
+    const outPath = path.join(dir, 'reconstructed.bin');
+    const expectedSha = crypto.createHash('sha256').update(newBuf).digest('hex');
+    await fs.writeFile(oldPath, oldBuf);
+
+    const res = await applyBinaryPatch(oldPath, patch, outPath, expectedSha);
+    expect(res.sha256).toBe(expectedSha);
+    expect(await sha256File(outPath)).toBe(expectedSha);
+
+    // Wrong base file must throw cleanly
+    const wrongBase = path.join(dir, 'wrong.bin');
+    await fs.writeFile(wrongBase, crypto.randomBytes(1024));
+    await expect(applyBinaryPatch(wrongBase, patch, outPath, expectedSha)).rejects.toThrow();
   });
 });

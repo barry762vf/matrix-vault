@@ -1,0 +1,8 @@
+-keep class com.mv.vault.crypto.RustCryptoBridge { *; }
+-keep class com.mv.vault.data.** { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class androidx.camera.** { *; }
+-keep class androidx.biometric.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn com.google.errorprone.**
+-dontwarn javax.annotation.**
