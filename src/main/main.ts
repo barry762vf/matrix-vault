@@ -564,6 +564,8 @@ function registerIpcHandlers(): void {
       options?: {
         includeCodeInQr?: boolean;
         autoApproveSync?: boolean;
+        syncDirection?: 'both' | 'send-only' | 'receive-only';
+        askBeforeReceiving?: boolean;
         relayEnabled?: boolean;
         relayUrl?: string;
       }
@@ -576,11 +578,24 @@ function registerIpcHandlers(): void {
       options: {
         includeCodeInQr?: boolean;
         autoApproveSync?: boolean;
+        syncDirection?: 'both' | 'send-only' | 'receive-only';
+        askBeforeReceiving?: boolean;
         preferredIp?: string;
         relayEnabled?: boolean;
         relayUrl?: string;
       }
     ) => mvDropServer.setQrOptions(options)
+  );
+  ipcMain.handle(
+    'mv:dropSyncWithPeer',
+    (
+      _evt,
+      args: {
+        tokenOrQr: string;
+        pairingCodeOverride?: string;
+        direction?: 'both' | 'send-only' | 'receive-only';
+      }
+    ) => mvDropServer.syncWithPeer(args)
   );
   ipcMain.handle('mv:dropEnsureFirewall', () => mvDropServer.ensureWindowsFirewallRule());
   ipcMain.handle('mv:dropStartUsbBridge', () => mvDropServer.startUsbCableBridge());

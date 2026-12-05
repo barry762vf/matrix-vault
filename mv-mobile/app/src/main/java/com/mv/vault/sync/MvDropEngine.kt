@@ -46,7 +46,21 @@ data class MobileDropSession(
     val pairingCode: String,
     val localIp: String,
     val port: Int,
-    val bluetoothActive: Boolean
+    val bluetoothActive: Boolean,
+    val relayActive: Boolean = false,
+    val relayChannelId: String? = null,
+    val qrPayload: String = "",
+    val syncToken: String = "",
+    val syncDirection: String = "both",
+    val askBeforeReceiving: Boolean = false
+)
+
+data class TransferProgressState(
+    val phase: String, // "idle" | "connecting" | "handshaking" | "sending" | "receiving" | "done" | "error"
+    val peerName: String = "",
+    val sentCount: Int = 0,
+    val receivedCount: Int = 0,
+    val detail: String = ""
 )
 
 data class PendingMobileDrop(
@@ -102,7 +116,8 @@ class MvDropEngine(private val repo: VaultRepository) {
 
         fun parseQrPayload(raw: String): ParsedQrDrop? {
             return try {
-                val obj = JSONObject(raw.trim())
+                val decoded = MvDropCrypto.decodeSyncToken(raw.trim())
+                val obj = JSONObject(decoded)
                 val port = obj.optInt("p", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT }
                 val list = mutableListOf<String>()
                 val h = obj.optString("h")
@@ -147,6 +162,14 @@ class MvDropEngine(private val repo: VaultRepository) {
     private var sessionSaltBase64 = ""
     private var keyPair: KeyPair? = null
     private var sessionKey: ByteArray? = null
+    private var hostRelayChannelId: String? = null
+    private var hostSyncDirection: String = "both"
+    private var hostAskBeforeReceiving: Boolean = false
+    private var hostPeerDirection: String = "both"
+    private var hostPeerInventory: Map<String, String> = emptyMap()
+    private var hostPairedPeerName: String = "MV Device"
+    private var hostPairedSafetyCode: String = "000-000"
+    private var activeRelayConn: HttpURLConnection? = null
 
     fun getLocalIp(): String {
         return try {
@@ -283,9 +306,28 @@ class MvDropEngine(private val repo: VaultRepository) {
             }
         }
 
-    private fun buildPhoneBundleJson(manifest: MvManifest): JSONObject {
+    private fun buildInventoryArray(manifest: MvManifest): JSONArray {
+        return JSONArray().apply {
+            for (it in manifest.items) {
+                put(JSONObject().apply {
+                    put("id", it.id)
+                    put("updatedAt", it.updatedAt)
+                })
+            }
+        }
+    }
+
+    private fun buildPhoneBundleJson(
+        manifest: MvManifest,
+        filterItemIds: Set<String>? = null
+    ): JSONObject {
+        val itemsToSend = if (filterItemIds != null) {
+            manifest.items.filter { it.id in filterItemIds }
+        } else {
+            manifest.items
+        }
         val blobsObj = JSONObject()
-        for (it in manifest.items) {
+        for (it in itemsToSend) {
             val bid = it.file?.blobId ?: continue
             if (!blobsObj.has(bid) && (it.file.size <= 25L * 1024L * 1024L)) {
                 try {
@@ -299,8 +341,10 @@ class MvDropEngine(private val repo: VaultRepository) {
             put("protocol", "MV-DROP-1")
             put("senderDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
             put("sentAt", Instant.now().toString())
-            put("folders", JSONArray().apply { manifest.folders.forEach { put(it.toJson()) } })
-            put("items", JSONArray().apply { manifest.items.forEach { put(it.toJson()) } })
+            put("folders", JSONArray().apply {
+                if (itemsToSend.isNotEmpty()) manifest.folders.forEach { put(it.toJson()) }
+            })
+            put("items", JSONArray().apply { itemsToSend.forEach { put(it.toJson()) } })
             put("blobs", blobsObj)
         }
     }
@@ -334,17 +378,22 @@ class MvDropEngine(private val repo: VaultRepository) {
         btMac: String? = null,
         btChannel: Int? = null,
         relayChannelId: String? = null,
-        relayUrl: String? = null
+        relayUrl: String? = null,
+        direction: String = "both",
+        onProgress: (TransferProgressState) -> Unit = {}
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
+        onProgress(TransferProgressState("connecting", detail = "Finding fastest encrypted path..."))
         // Layer 1: Instant Local USB / Wi-Fi LAN Race (0-1.3s, zero internet)
         val reachableIp = findReachableIpOrNull(candidateIps, port)
         if (reachableIp != null) {
             val base = "http://$reachableIp:$port"
-            val label = if (reachableIp == "127.0.0.1") "USB Cable Direct" else "Wi-Fi ($reachableIp)"
+            val label = if (reachableIp == "127.0.0.1") "USB Cable" else "Local Wi-Fi"
             return@withContext runSyncOverTransport(
                 code = code,
                 manifest = manifest,
                 transportLabel = label,
+                direction = direction,
+                onProgress = onProgress,
                 httpCall = { method, path, body ->
                     if (method == "GET") httpGet("$base$path") else httpPost("$base$path", body)
                 }
@@ -359,7 +408,9 @@ class MvDropEngine(private val repo: VaultRepository) {
                     relayBaseUrl = relayUrl ?: DEFAULT_RELAY_URL,
                     channelId = relayChannelId,
                     code = code,
-                    manifest = manifest
+                    manifest = manifest,
+                    direction = direction,
+                    onProgress = onProgress
                 )
             } catch (relayErr: Exception) {
                 val msg = relayErr.message ?: "Relay failed"
@@ -378,35 +429,37 @@ class MvDropEngine(private val repo: VaultRepository) {
         // Layer 3: Automatic Offline QuickShare Bluetooth RFCOMM Fallback
         if (!btMac.isNullOrBlank()) {
             try {
-                return@withContext autoSyncOverBluetoothMac(btMac, code, manifest, btChannel)
+                return@withContext autoSyncOverBluetoothMac(btMac, code, manifest, btChannel, direction, onProgress)
             } catch (btErr: Exception) {
                 val relayNote = if (relayErrMsg != null) " Relay: $relayErrMsg." else ""
                 throw IllegalStateException(
-                    "Wi-Fi blocked,$relayNote Bluetooth fallback failed (${btErr.message}). Check internet on both devices or use USB Bridge / .mvdrop file."
+                    "Could not reach peer over Wi-Fi,$relayNote or Bluetooth (${btErr.message}). Make sure Sync is open on the other device."
                 )
             }
         }
 
         if (relayErrMsg != null) {
             throw IllegalStateException(
-                "Local Wi-Fi blocked and Encrypted Relay failed ($relayErrMsg). Make sure MV Drop is open on PC and both devices have internet (or use USB Bridge / .mvdrop)."
+                "Could not connect ($relayErrMsg). Make sure Sync is open on the other device and both devices are online."
             )
         }
 
         throw IllegalStateException(
-            "Could not reach PC over Wi-Fi/USB. Update PC app to v1.3.1 for Encrypted Blind Relay, or use Bluetooth / USB Bridge / .mvdrop file."
+            "Could not reach the other device. Make sure Sync is open and scan a fresh QR code."
         )
     }
 
     /**
-     * Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1`) over stateless RAM-only HTTPS 443 pipe.
-     * Relay never sees the Private Pairing Code, ECDH private keys, session keys, or plaintext vault items.
+     * Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1`) with Smart Diff & GZIP Compression.
+     * Relay never sees Private Pairing Code, ECDH private keys, session keys, or plaintext items.
      */
     suspend fun autoSyncOverBlindRelay(
         relayBaseUrl: String,
         channelId: String,
         code: String,
-        manifest: MvManifest
+        manifest: MvManifest,
+        direction: String = "both",
+        onProgress: (TransferProgressState) -> Unit = {}
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         val cleanBase = relayBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_URL }
         require(
@@ -417,14 +470,15 @@ class MvDropEngine(private val repo: VaultRepository) {
         require(Regex("^[a-fA-F0-9]{16,64}$").matches(channelId)) { "Invalid relay channel ID" }
 
         val reqId = MvVaultCrypto.randomBytes(8).joinToString("") { "%02x".format(it) }
+        onProgress(TransferProgressState("handshaking", detail = "Securing encrypted tunnel..."))
 
-        // Step 0: Knock on PC's blind relay channel
+        // Step 0: Knock on host's blind relay channel
         relayPost("$cleanBase/mv1-$channelId-knock", JSONObject().put("reqId", reqId).toString())
 
-        // Step 1: Receive PC ephemeral ECDH hello (public key + salt)
+        // Step 1: Receive host ephemeral ECDH hello (public key + salt)
         val hello = JSONObject(relayGet("$cleanBase/mv1-$channelId-s1-hello-$reqId"))
         val sid = hello.getString("sessionId")
-        val peerName = hello.optString("deviceName", "MV PC")
+        val peerName = hello.optString("deviceName", "MV Device")
         val kp = MvDropCrypto.generateEphemeralKeyPair()
         val key = MvDropCrypto.deriveSessionKey(
             kp.private,
@@ -433,37 +487,57 @@ class MvDropEngine(private val repo: VaultRepository) {
             hello.getString("sessionSaltBase64")
         )
         try {
-            // Step 2: Send Phone ECDH pubkey + Private-Code HMAC proof
+            // Step 2: Send Phone ECDH pubkey + Private-Code HMAC proof + tiny inventory & direction!
             val pairReq = JSONObject().apply {
                 put("clientPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(kp))
                 put("clientProofBase64", MvDropCrypto.computePairProof(key, sid, "client"))
                 put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                put("clientDirection", direction)
+                put("clientInventory", buildInventoryArray(manifest))
             }.toString()
             relayPost("$cleanBase/mv1-$channelId-s2-pair-$reqId", pairReq)
 
-            // Step 3: Receive PC mutual HMAC proof BEFORE transmitting any vault data!
+            // Step 3: Receive host mutual HMAC proof + Smart Diff `needItemIds` BEFORE sending any vault data!
             val pairResp = JSONObject(relayGet("$cleanBase/mv1-$channelId-s3-ack-$reqId"))
             require(pairResp.optBoolean("ok")) { pairResp.optString("error", "Invalid Private Pairing Code") }
             require(MvDropCrypto.verifyPairProof(key, sid, "host", pairResp.getString("hostProofBase64"))) {
-                "PC cryptographic verification failed"
+                "Device cryptographic verification failed"
             }
 
-            // Step 4: Send AES-256-GCM encrypted Phone vault envelope
-            val phoneBundle = buildPhoneBundleJson(manifest)
-            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString())
+            val allowSend = direction != "receive-only" && pairResp.optBoolean("effectiveClientSend", true)
+            val allowReceive = direction != "send-only" && pairResp.optBoolean("effectiveClientReceive", true)
+            val needArr = pairResp.optJSONArray("needItemIds")
+            val needSet: Set<String>? = if (needArr != null) {
+                (0 until needArr.length()).map { needArr.getString(it) }.toSet()
+            } else null
+
+            // Step 4: Send ONLY missing/newer items (compressed + AES-256-GCM encrypted!)
+            val phoneBundle = if (allowSend) {
+                buildPhoneBundleJson(manifest, needSet)
+            } else {
+                buildPhoneBundleJson(manifest, emptySet())
+            }
+            val sendingCount = phoneBundle.optJSONArray("items")?.length() ?: 0
+            onProgress(TransferProgressState("sending", peerName = peerName, sentCount = sendingCount, detail = if (sendingCount > 0) "Sending $sendingCount encrypted item(s)..." else "Checking updates from $peerName..."))
+
+            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString(), enableCompression = true)
             relayPost("$cleanBase/mv1-$channelId-s4-req-$reqId", reqEnv.toString())
 
-            // Step 5: Receive AES-256-GCM encrypted PC delta envelope
+            // Step 5: Receive compressed + AES-256-GCM encrypted delta envelope
+            onProgress(TransferProgressState("receiving", peerName = peerName, sentCount = sendingCount, detail = "Receiving encrypted updates..."))
             val replyEnv = JSONObject(relayGet("$cleanBase/mv1-$channelId-s5-res-$reqId"))
             val replyPlain = MvDropCrypto.decryptEnvelope(key, replyEnv)
             val safety = MvDropCrypto.computeSafetyCode(key, sid)
-            val received = parseBundleToDrop(JSONObject(replyPlain), safety)
+            val parsedDrop = parseBundleToDrop(JSONObject(replyPlain), safety)
+            val received = if (allowReceive) parsedDrop else parsedDrop.copy(folders = emptyList(), items = emptyList(), blobsBase64 = emptyMap())
+
+            onProgress(TransferProgressState("done", peerName = peerName, sentCount = sendingCount, receivedCount = received.items.size, detail = "Encrypted sync complete"))
 
             BidirectionalSyncResult(
                 peerDeviceName = peerName,
-                connectedVia = "Encrypted Relay (E2EE)",
+                connectedVia = "Encrypted Relay",
                 safetyCode = safety,
-                sentCount = manifest.items.size,
+                sentCount = sendingCount,
                 receivedDrop = received
             )
         } finally {
@@ -476,7 +550,9 @@ class MvDropEngine(private val repo: VaultRepository) {
         btMac: String,
         code: String,
         manifest: MvManifest,
-        channelHint: Int? = null
+        channelHint: Int? = null,
+        direction: String = "both",
+        onProgress: (TransferProgressState) -> Unit = {}
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         @Suppress("DEPRECATION")
         val adapter = BluetoothAdapter.getDefaultAdapter()
@@ -485,7 +561,7 @@ class MvDropEngine(private val repo: VaultRepository) {
             throw IllegalStateException("Turn ON Bluetooth on your phone first")
         }
         val device = adapter.getRemoteDevice(btMac.uppercase())
-        autoSyncOverBluetoothDevice(device, code, manifest, channelHint)
+        autoSyncOverBluetoothDevice(device, code, manifest, channelHint, direction, onProgress)
     }
 
     @SuppressLint("MissingPermission")
@@ -546,7 +622,9 @@ class MvDropEngine(private val repo: VaultRepository) {
         device: BluetoothDevice,
         code: String,
         manifest: MvManifest,
-        channelHint: Int? = null
+        channelHint: Int? = null,
+        direction: String = "both",
+        onProgress: (TransferProgressState) -> Unit = {}
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         @Suppress("DEPRECATION")
         val adapter = BluetoothAdapter.getDefaultAdapter()
@@ -585,7 +663,9 @@ class MvDropEngine(private val repo: VaultRepository) {
             runSyncOverTransport(
                 code = code,
                 manifest = manifest,
-                transportLabel = "Bluetooth (${device.name ?: device.address})",
+                transportLabel = "Bluetooth",
+                direction = direction,
+                onProgress = onProgress,
                 httpCall = { method, path, body -> btRpc(method, path, body) }
             )
         }
@@ -595,11 +675,14 @@ class MvDropEngine(private val repo: VaultRepository) {
         code: String,
         manifest: MvManifest,
         transportLabel: String,
+        direction: String = "both",
+        onProgress: (TransferProgressState) -> Unit = {},
         httpCall: (String, String, String) -> String
     ): BidirectionalSyncResult {
+        onProgress(TransferProgressState("handshaking", detail = "Securing encrypted tunnel..."))
         val hello = JSONObject(httpCall("GET", "/mv-drop/hello", ""))
         val sid = hello.getString("sessionId")
-        val peerName = hello.optString("deviceName", "MV PC")
+        val peerName = hello.optString("deviceName", "MV Device")
         val kp = MvDropCrypto.generateEphemeralKeyPair()
         val key = MvDropCrypto.deriveSessionKey(
             kp.private,
@@ -616,26 +699,46 @@ class MvDropEngine(private val repo: VaultRepository) {
                         put("clientPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(kp))
                         put("clientProofBase64", MvDropCrypto.computePairProof(key, sid, "client"))
                         put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                        put("clientDirection", direction)
+                        put("clientInventory", buildInventoryArray(manifest))
                     }.toString()
                 )
             )
             require(pairResp.optBoolean("ok")) { pairResp.optString("error", "Invalid Private Code") }
             require(MvDropCrypto.verifyPairProof(key, sid, "host", pairResp.getString("hostProofBase64"))) {
-                "PC cryptographic verification failed"
+                "Device cryptographic verification failed"
             }
 
-            val phoneBundle = buildPhoneBundleJson(manifest)
-            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString())
+            val allowSend = direction != "receive-only" && pairResp.optBoolean("effectiveClientSend", true)
+            val allowReceive = direction != "send-only" && pairResp.optBoolean("effectiveClientReceive", true)
+            val needArr = pairResp.optJSONArray("needItemIds")
+            val needSet: Set<String>? = if (needArr != null) {
+                (0 until needArr.length()).map { needArr.getString(it) }.toSet()
+            } else null
+
+            val phoneBundle = if (allowSend) {
+                buildPhoneBundleJson(manifest, needSet)
+            } else {
+                buildPhoneBundleJson(manifest, emptySet())
+            }
+            val sendingCount = phoneBundle.optJSONArray("items")?.length() ?: 0
+            onProgress(TransferProgressState("sending", peerName = peerName, sentCount = sendingCount, detail = if (sendingCount > 0) "Sending $sendingCount encrypted item(s)..." else "Checking updates from $peerName..."))
+            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString(), enableCompression = true)
+
+            onProgress(TransferProgressState("receiving", peerName = peerName, sentCount = sendingCount, detail = "Receiving encrypted updates..."))
             val replyEnv = JSONObject(httpCall("POST", "/mv-drop/sync", reqEnv.toString()))
             val replyPlain = MvDropCrypto.decryptEnvelope(key, replyEnv)
             val safety = MvDropCrypto.computeSafetyCode(key, sid)
-            val received = parseBundleToDrop(JSONObject(replyPlain), safety)
+            val parsedDrop = parseBundleToDrop(JSONObject(replyPlain), safety)
+            val received = if (allowReceive) parsedDrop else parsedDrop.copy(folders = emptyList(), items = emptyList(), blobsBase64 = emptyMap())
+
+            onProgress(TransferProgressState("done", peerName = peerName, sentCount = sendingCount, receivedCount = received.items.size, detail = "Encrypted sync complete"))
 
             return BidirectionalSyncResult(
                 peerDeviceName = peerName,
                 connectedVia = transportLabel,
                 safetyCode = safety,
-                sentCount = manifest.items.size,
+                sentCount = sendingCount,
                 receivedDrop = received
             )
         } finally {
@@ -643,11 +746,21 @@ class MvDropEngine(private val repo: VaultRepository) {
         }
     }
 
+    /**
+     * Full Phone Host Mode (Phone <-> Phone AND Phone <-> PC!):
+     * Hosts Local Wi-Fi + Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1`) + scannable Matrix QR + Sync Token.
+     */
     @SuppressLint("MissingPermission")
     fun startHostSession(
         enableBluetooth: Boolean,
+        enableRelay: Boolean = true,
+        syncDirection: String = "both",
+        askBeforeReceiving: Boolean = false,
+        manifestProvider: () -> MvManifest? = { null },
         onPaired: (String, String) -> Unit,
-        onIncomingDrop: (PendingMobileDrop) -> Unit
+        onIncomingDrop: (PendingMobileDrop) -> Unit,
+        onAutoMergedSync: (PendingMobileDrop, Int, String) -> Unit = { _, _, _ -> },
+        onTransferProgress: (TransferProgressState) -> Unit = {}
     ): MobileDropSession {
         stopHostSession()
         sessionId = UUID.randomUUID().toString().replace("-", "").take(16)
@@ -656,6 +769,11 @@ class MvDropEngine(private val repo: VaultRepository) {
         keyPair = MvDropCrypto.generateEphemeralKeyPair()
         sessionKey = null
         failedPairAttempts.set(0)
+        hostSyncDirection = syncDirection
+        hostAskBeforeReceiving = askBeforeReceiving
+        hostPeerDirection = "both"
+        hostPeerInventory = emptyMap()
+        hostRelayChannelId = if (enableRelay) MvVaultCrypto.randomBytes(16).joinToString("") { "%02x".format(it) } else null
         running.set(true)
 
         expiryTimer = Timer(true).apply {
@@ -663,20 +781,38 @@ class MvDropEngine(private val repo: VaultRepository) {
                 override fun run() {
                     stopHostSession()
                 }
-            }, 10 * 60 * 1000L)
+            }, 15 * 60 * 1000L)
         }
 
         val ss = ServerSocket(0)
         serverSocket = ss
         val localPort = ss.localPort
+        val localIp = getLocalIp()
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
+        val qrObj = JSONObject().apply {
+            put("v", 2)
+            put("h", localIp)
+            put("ips", JSONArray().put(localIp))
+            put("p", localPort)
+            put("s", sessionId)
+            put("d", deviceName)
+            put("c", pairingCode)
+            if (hostRelayChannelId != null) {
+                put("r", hostRelayChannelId)
+                put("ru", DEFAULT_RELAY_URL)
+            }
+        }
+        val qrPayload = qrObj.toString()
+        val syncToken = MvDropCrypto.encodeSyncToken(qrPayload)
+
+        // 1. Local Wi-Fi HTTP Server
         Thread {
             while (running.get()) {
                 try {
                     val sock = ss.accept()
                     Thread {
-                        handleHttpClient(sock, deviceName, onPaired, onIncomingDrop)
+                        handleHttpClient(sock, deviceName, manifestProvider, onPaired, onIncomingDrop, onAutoMergedSync, onTransferProgress)
                     }.start()
                 } catch (_: Exception) {
                     break
@@ -684,6 +820,51 @@ class MvDropEngine(private val repo: VaultRepository) {
             }
         }.start()
 
+        // 2. Zero-Knowledge Encrypted Blind Relay Host Loop (enables Phone <-> Phone & Phone <-> PC anywhere!)
+        val ch = hostRelayChannelId
+        if (enableRelay && ch != null) {
+            Thread {
+                while (running.get()) {
+                    try {
+                        val knockRaw = relayGetInterruptible("$DEFAULT_RELAY_URL/mv1-$ch-knock", 110_000)
+                        if (!running.get()) break
+                        val knockObj = JSONObject(knockRaw)
+                        val reqId = knockObj.optString("reqId").trim()
+                        if (!Regex("^[a-fA-F0-9]{8,40}$").matches(reqId)) continue
+
+                        // Step 1: Send Hello
+                        relayPost("$DEFAULT_RELAY_URL/mv1-$ch-s1-hello-$reqId", buildHostHelloJson(deviceName).toString())
+
+                        // Step 2: Receive Pair
+                        val pairBody = JSONObject(relayGetInterruptible("$DEFAULT_RELAY_URL/mv1-$ch-s2-pair-$reqId", 30_000))
+
+                        // Step 3: Verify & Send Ack
+                        val (_, ackJson) = handleHostPairJson(pairBody, manifestProvider, onPaired, onTransferProgress)
+                        relayPost("$DEFAULT_RELAY_URL/mv1-$ch-s3-ack-$reqId", ackJson.toString())
+                        if (!ackJson.optBoolean("ok")) continue
+
+                        // Step 4: Receive Encrypted Peer Envelope
+                        val envJson = JSONObject(relayGetInterruptible("$DEFAULT_RELAY_URL/mv1-$ch-s4-req-$reqId", 90_000))
+
+                        // Step 5: Process & Send Compressed Encrypted Reply
+                        val replyEnv = handleHostSyncEnvelope(
+                            envJson,
+                            deviceName,
+                            manifestProvider,
+                            onIncomingDrop,
+                            onAutoMergedSync,
+                            onTransferProgress
+                        )
+                        relayPost("$DEFAULT_RELAY_URL/mv1-$ch-s5-res-$reqId", replyEnv.toString())
+                    } catch (_: Exception) {
+                        if (!running.get()) break
+                        try { Thread.sleep(1500) } catch (_: Exception) { break }
+                    }
+                }
+            }.start()
+        }
+
+        // 3. Bluetooth RFCOMM Listener
         var btOk = false
         if (enableBluetooth) {
             try {
@@ -712,14 +893,193 @@ class MvDropEngine(private val repo: VaultRepository) {
         return MobileDropSession(
             sessionId = sessionId,
             pairingCode = pairingCode,
-            localIp = getLocalIp(),
+            localIp = localIp,
             port = localPort,
-            bluetoothActive = btOk
+            bluetoothActive = btOk,
+            relayActive = enableRelay && ch != null,
+            relayChannelId = ch,
+            qrPayload = qrPayload,
+            syncToken = syncToken,
+            syncDirection = hostSyncDirection,
+            askBeforeReceiving = hostAskBeforeReceiving
         )
+    }
+
+    fun updateHostOptions(syncDirection: String, askBeforeReceiving: Boolean) {
+        hostSyncDirection = syncDirection
+        hostAskBeforeReceiving = askBeforeReceiving
+    }
+
+    private fun buildHostHelloJson(deviceName: String): JSONObject = JSONObject().apply {
+        put("protocol", "MV-DROP-1")
+        put("capabilities", JSONArray().put("sync-v2").put("gzip").put("diff-v2").put("relay-v1"))
+        put("sessionId", sessionId)
+        put("deviceName", deviceName)
+        put("hostDirection", hostSyncDirection)
+        put("hostPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(keyPair!!))
+        put("sessionSaltBase64", sessionSaltBase64)
+    }
+
+    private fun handleHostPairJson(
+        body: JSONObject,
+        manifestProvider: () -> MvManifest?,
+        onPaired: (String, String) -> Unit,
+        onTransferProgress: (TransferProgressState) -> Unit
+    ): Pair<Int, JSONObject> {
+        if (failedPairAttempts.get() >= 5) {
+            return 429 to JSONObject().put("ok", false).put("error", "Too many failed pairing attempts. Restart session.")
+        }
+        val derived = MvDropCrypto.deriveSessionKey(
+            keyPair!!.private,
+            body.getString("clientPubSpkiBase64"),
+            pairingCode,
+            sessionSaltBase64
+        )
+        val ok = MvDropCrypto.verifyPairProof(
+            derived,
+            sessionId,
+            "client",
+            body.getString("clientProofBase64")
+        )
+        if (!ok) {
+            derived.fill(0)
+            failedPairAttempts.incrementAndGet()
+            return 403 to JSONObject().put("ok", false).put("error", "Invalid Private Pairing Code")
+        }
+        sessionKey?.fill(0)
+        sessionKey = derived
+        val safety = MvDropCrypto.computeSafetyCode(derived, sessionId)
+        val peerName = body.optString("clientDeviceName", "MV Device")
+        hostPairedPeerName = peerName
+        hostPairedSafetyCode = safety
+
+        val cDir = body.optString("clientDirection", "both").let {
+            if (it == "send-only" || it == "receive-only") it else "both"
+        }
+        hostPeerDirection = cDir
+
+        val invMap = HashMap<String, String>()
+        val invArr = body.optJSONArray("clientInventory")
+        if (invArr != null) {
+            for (i in 0 until invArr.length()) {
+                val e = invArr.optJSONObject(i) ?: continue
+                val id = e.optString("id")
+                if (id.isNotBlank()) invMap[id] = e.optString("updatedAt")
+            }
+        }
+        hostPeerInventory = invMap
+
+        val effectiveHostCanReceive = hostSyncDirection != "send-only" && cDir != "receive-only"
+        val effectiveHostCanSend = hostSyncDirection != "receive-only" && cDir != "send-only"
+
+        val needIds = JSONArray()
+        if (invArr != null && effectiveHostCanReceive) {
+            val localById = manifestProvider()?.items?.associate { it.id to it.updatedAt } ?: emptyMap()
+            for ((id, upd) in invMap) {
+                val localUpd = localById[id]
+                if (localUpd == null || upd > localUpd) needIds.put(id)
+            }
+        }
+
+        onPaired(peerName, safety)
+        onTransferProgress(TransferProgressState("handshaking", peerName = peerName, detail = "Paired with $peerName"))
+        val ack = JSONObject().apply {
+            put("ok", true)
+            put("hostProofBase64", MvDropCrypto.computePairProof(derived, sessionId, "host"))
+            put("safetyCode", safety)
+            put("hostDirection", hostSyncDirection)
+            put("effectiveClientSend", effectiveHostCanReceive)
+            put("effectiveClientReceive", effectiveHostCanSend)
+            if (invArr != null) put("needItemIds", needIds)
+        }
+        return 200 to ack
+    }
+
+    private fun handleHostSyncEnvelope(
+        env: JSONObject,
+        deviceName: String,
+        manifestProvider: () -> MvManifest?,
+        onIncomingDrop: (PendingMobileDrop) -> Unit,
+        onAutoMergedSync: (PendingMobileDrop, Int, String) -> Unit,
+        onTransferProgress: (TransferProgressState) -> Unit
+    ): JSONObject {
+        val key = sessionKey ?: throw IllegalStateException("Not paired")
+        onTransferProgress(TransferProgressState("receiving", peerName = hostPairedPeerName, detail = "Receiving from $hostPairedPeerName..."))
+        val bundleText = MvDropCrypto.decryptEnvelope(key, env)
+        val incomingDrop = parseBundleToDrop(JSONObject(bundleText), hostPairedSafetyCode)
+
+        val peerKnown = hostPeerInventory.toMutableMap()
+        for (it in incomingDrop.items) {
+            val prev = peerKnown[it.id] ?: ""
+            if (it.updatedAt >= prev) peerKnown[it.id] = it.updatedAt
+        }
+
+        val effectiveHostCanReceive = hostSyncDirection != "send-only" && hostPeerDirection != "receive-only"
+        val effectiveHostCanSend = hostSyncDirection != "receive-only" && hostPeerDirection != "send-only"
+
+        var sendCount = 0
+        val replyBundle = if (effectiveHostCanSend) {
+            val cur = manifestProvider()
+            if (cur != null) {
+                val neededByPeer = cur.items.filter { it ->
+                    val peerUpd = peerKnown[it.id]
+                    peerUpd == null || it.updatedAt > peerUpd
+                }.map { it.id }.toSet()
+                sendCount = neededByPeer.size
+                onTransferProgress(TransferProgressState("sending", peerName = hostPairedPeerName, receivedCount = incomingDrop.items.size, sentCount = sendCount, detail = "Sending $sendCount encrypted item(s)..."))
+                buildPhoneBundleJson(cur, neededByPeer)
+            } else {
+                JSONObject().apply {
+                    put("protocol", "MV-DROP-1")
+                    put("senderDeviceName", deviceName)
+                    put("sentAt", Instant.now().toString())
+                    put("folders", JSONArray())
+                    put("items", JSONArray())
+                    put("blobs", JSONObject())
+                }
+            }
+        } else {
+            JSONObject().apply {
+                put("protocol", "MV-DROP-1")
+                put("senderDeviceName", deviceName)
+                put("sentAt", Instant.now().toString())
+                put("folders", JSONArray())
+                put("items", JSONArray())
+                put("blobs", JSONObject())
+            }
+        }
+
+        if (effectiveHostCanReceive && incomingDrop.items.isNotEmpty()) {
+            if (hostAskBeforeReceiving) {
+                onIncomingDrop(incomingDrop)
+            } else {
+                onAutoMergedSync(incomingDrop, sendCount, hostPairedPeerName)
+            }
+        } else {
+            onAutoMergedSync(
+                incomingDrop.copy(folders = emptyList(), items = emptyList(), blobsBase64 = emptyMap()),
+                sendCount,
+                hostPairedPeerName
+            )
+        }
+
+        onTransferProgress(
+            TransferProgressState(
+                "done",
+                peerName = hostPairedPeerName,
+                sentCount = sendCount,
+                receivedCount = if (effectiveHostCanReceive) incomingDrop.items.size else 0,
+                detail = "Synced with $hostPairedPeerName"
+            )
+        )
+        return MvDropCrypto.encryptEnvelope(key, sessionId, replyBundle.toString(), enableCompression = true)
     }
 
     fun stopHostSession() {
         running.set(false)
+        try { activeRelayConn?.disconnect() } catch (_: Exception) {}
+        activeRelayConn = null
+        hostRelayChannelId = null
         try { expiryTimer?.cancel() } catch (_: Exception) {}
         expiryTimer = null
         try { serverSocket?.close() } catch (_: Exception) {}
@@ -734,8 +1094,11 @@ class MvDropEngine(private val repo: VaultRepository) {
     private fun handleHttpClient(
         sock: java.net.Socket,
         deviceName: String,
+        manifestProvider: () -> MvManifest?,
         onPaired: (String, String) -> Unit,
-        onIncomingDrop: (PendingMobileDrop) -> Unit
+        onIncomingDrop: (PendingMobileDrop) -> Unit,
+        onAutoMergedSync: (PendingMobileDrop, Int, String) -> Unit,
+        onTransferProgress: (TransferProgressState) -> Unit
     ) {
         sock.use { s ->
             val inp = BufferedInputStream(s.getInputStream())
@@ -787,47 +1150,22 @@ class MvDropEngine(private val repo: VaultRepository) {
                 when {
                     method == "GET" && path == "/mv-drop/ping" -> sendJson(200, JSONObject().put("ok", true))
                     method == "GET" && path == "/mv-drop/hello" -> {
-                        sendJson(200, JSONObject().apply {
-                            put("protocol", "MV-DROP-1")
-                            put("sessionId", sessionId)
-                            put("deviceName", deviceName)
-                            put("hostPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(keyPair!!))
-                            put("sessionSaltBase64", sessionSaltBase64)
-                        })
+                        sendJson(200, buildHostHelloJson(deviceName))
                     }
                     method == "POST" && path == "/mv-drop/pair" -> {
-                        if (failedPairAttempts.get() >= 5) {
-                            sendJson(429, JSONObject().put("error", "Too many failed pairing attempts. Restart Phone Radar."))
-                            return
-                        }
-                        val body = JSONObject(bodyStr)
-                        val derived = MvDropCrypto.deriveSessionKey(
-                            keyPair!!.private,
-                            body.getString("clientPubSpkiBase64"),
-                            pairingCode,
-                            sessionSaltBase64
+                        val (st, resp) = handleHostPairJson(JSONObject(bodyStr), manifestProvider, onPaired, onTransferProgress)
+                        sendJson(st, resp)
+                    }
+                    method == "POST" && path == "/mv-drop/sync" -> {
+                        val reply = handleHostSyncEnvelope(
+                            JSONObject(bodyStr),
+                            deviceName,
+                            manifestProvider,
+                            onIncomingDrop,
+                            onAutoMergedSync,
+                            onTransferProgress
                         )
-                        val ok = MvDropCrypto.verifyPairProof(
-                            derived,
-                            sessionId,
-                            "client",
-                            body.getString("clientProofBase64")
-                        )
-                        if (!ok) {
-                            derived.fill(0)
-                            failedPairAttempts.incrementAndGet()
-                            sendJson(403, JSONObject().put("error", "Invalid Private Pairing Code"))
-                            return
-                        }
-                        sessionKey?.fill(0)
-                        sessionKey = derived
-                        val safety = MvDropCrypto.computeSafetyCode(derived, sessionId)
-                        onPaired(body.optString("clientDeviceName", "MV PC"), safety)
-                        sendJson(200, JSONObject().apply {
-                            put("ok", true)
-                            put("hostProofBase64", MvDropCrypto.computePairProof(derived, sessionId, "host"))
-                            put("safetyCode", safety)
-                        })
+                        sendJson(200, reply)
                     }
                     method == "POST" && path == "/mv-drop/push" -> {
                         val key = sessionKey ?: run {
@@ -985,6 +1323,29 @@ class MvDropEngine(private val repo: VaultRepository) {
             items = (0 until iArr.length()).map { MvItem.fromJson(iArr.getJSONObject(it)) },
             blobsBase64 = blobs
         )
+    }
+
+    private fun relayGetInterruptible(url: String, readTimeoutMs: Int): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = readTimeoutMs
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        activeRelayConn = conn
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: "{\"error\":\"Relay HTTP $code\"}"
+            if (code !in 200..299) {
+                throw IllegalStateException("Relay HTTP $code")
+            }
+            return text
+        } finally {
+            if (activeRelayConn === conn) activeRelayConn = null
+            conn.disconnect()
+        }
     }
 
     private fun relayGet(url: String): String {

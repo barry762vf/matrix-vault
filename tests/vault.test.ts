@@ -8,9 +8,11 @@ import { hashFolderPin, verifyFolderPin } from '../src/shared/folderPin';
 import {
   computePairProof,
   computeSafetyCode,
+  decodeMvSyncToken,
   decryptDropBundle,
   decryptOfflineDropFile,
   deriveDropSessionKey,
+  encodeMvSyncToken,
   encryptDropBundle,
   encryptOfflineDropFile,
   generateEphemeralEcdhKeyPair,
@@ -653,6 +655,117 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
     } finally {
       dropServer.stopSession();
       relayServer.close();
+    }
+  });
+
+  it('compresses envelopes with gzip before AES-256-GCM, respects syncDirection, and skips unchanged items via Smart Diff in PC-to-PC sync', async () => {
+    // 1. GZIP compression savings + backwards compatibility check
+    const key = crypto.randomBytes(32);
+    const bigNote = 'Matrix Vault Secret Knowledge Line 0123456789\n'.repeat(300);
+    const compressedEnv = encryptDropBundle(
+      key,
+      'sid-gzip-1',
+      {
+        protocol: 'MV-DROP-1',
+        senderDeviceName: 'PC-A',
+        sentAt: new Date().toISOString(),
+        folders: [],
+        items: [
+          {
+            id: 'itm-big-note',
+            kind: 'note',
+            folderId: null,
+            title: 'Long Note',
+            tags: [],
+            favorite: false,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            note: { format: 'markdown', content: bigNote },
+          },
+        ],
+        blobs: {},
+      },
+      true
+    );
+    expect(compressedEnv.cmp).toBe('gzip');
+    expect(Buffer.from(compressedEnv.ciphertextBase64, 'base64').length).toBeLessThan(
+      bigNote.length * 0.25
+    );
+    const decoded = decryptDropBundle(key, compressedEnv);
+    expect(decoded.items[0].note?.content).toBe(bigNote);
+
+    const token = encodeMvSyncToken('{"v":2,"h":"127.0.0.1","p":45821}');
+    expect(token.startsWith('MV1:')).toBe(true);
+    expect(decodeMvSyncToken(token)).toBe('{"v":2,"h":"127.0.0.1","p":45821}');
+
+    // 2. End-to-End PC-A <-> PC-B sync via MV1 Sync Token with direction enforcement + Smart Diff!
+    const rootA = await makeTempDir();
+    const rootB = await makeTempDir();
+    const mgrA = new VaultManager(path.join(rootA, 'idx.json'), 16384);
+    const mgrB = new VaultManager(path.join(rootB, 'idx.json'), 16384);
+    await mgrA.createVault(path.join(rootA, 'a.mvault'), 'PC-A', 'PassA!2026');
+    await mgrB.createVault(path.join(rootB, 'b.mvault'), 'PC-B', 'PassB!2026');
+
+    const mA = mgrA.getManifest();
+    mA.items.push({
+      id: 'itm-only-a',
+      kind: 'note',
+      folderId: null,
+      title: 'PC-A Exclusive',
+      tags: [],
+      favorite: false,
+      createdAt: '2026-12-05T10:00:00.000Z',
+      updatedAt: '2026-12-05T10:00:00.000Z',
+      note: { format: 'markdown', content: 'From PC A' },
+    });
+    await mgrA.saveManifest(mA);
+
+    const mB = mgrB.getManifest();
+    mB.items.push({
+      id: 'itm-only-b',
+      kind: 'note',
+      folderId: null,
+      title: 'PC-B Exclusive',
+      tags: [],
+      favorite: false,
+      createdAt: '2026-12-05T10:00:00.000Z',
+      updatedAt: '2026-12-05T10:00:00.000Z',
+      note: { format: 'markdown', content: 'From PC B' },
+    });
+    await mgrB.saveManifest(mB);
+
+    const hostA = new MvDropServer(mgrA, () => {});
+    const clientB = new MvDropServer(mgrB, () => {});
+    try {
+      // First sync: PC-A sets receive-only -> PC-A gets PC-B's item, PC-B receives NOTHING from PC-A!
+      const sessionA = await hostA.startSession({
+        includeCodeInQr: true,
+        syncDirection: 'receive-only',
+        relayEnabled: false,
+      });
+
+      const res1 = await clientB.syncWithPeer({
+        tokenOrQr: sessionA.syncToken,
+        direction: 'both',
+      });
+      expect(res1.sentItems).toBe(1);
+      expect(res1.receivedItems).toBe(0);
+      expect(mgrA.getManifest().items.some((i) => i.id === 'itm-only-b')).toBe(true);
+      expect(mgrB.getManifest().items.some((i) => i.id === 'itm-only-a')).toBe(false);
+
+      // Second sync: PC-A switches to 'both' -> Smart Diff sees PC-A already has 'itm-only-b',
+      // so PC-B sends 0 items and receives ONLY 'itm-only-a'!
+      await hostA.setQrOptions({ syncDirection: 'both' });
+      const res2 = await clientB.syncWithPeer({
+        tokenOrQr: hostA.getStatus()!.syncToken,
+        direction: 'both',
+      });
+      expect(res2.sentItems).toBe(0);
+      expect(res2.receivedItems).toBe(1);
+      expect(mgrB.getManifest().items.some((i) => i.id === 'itm-only-a')).toBe(true);
+    } finally {
+      hostA.stopSession();
+      clientB.stopSession();
     }
   });
 });

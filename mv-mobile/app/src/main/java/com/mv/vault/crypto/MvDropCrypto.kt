@@ -2,6 +2,8 @@ package com.mv.vault.crypto
 
 import android.util.Base64
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -12,6 +14,8 @@ import java.security.SecureRandom
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -141,13 +145,57 @@ object MvDropCrypto {
         return "${padded.substring(0, 3)}-${padded.substring(3, 6)}"
     }
 
-    fun encryptEnvelope(sessionKey: ByteArray, sessionId: String, bundleJson: String): JSONObject {
+    fun encodeSyncToken(qrJson: String): String {
+        val b64 = Base64.encodeToString(
+            qrJson.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+        )
+        return "MV1:$b64"
+    }
+
+    fun decodeSyncToken(rawInput: String): String {
+        val trimmed = rawInput.trim()
+        if (trimmed.startsWith("MV1:")) {
+            val bytes = Base64.decode(trimmed.substring(4).trim(), Base64.URL_SAFE)
+            return String(bytes, Charsets.UTF_8)
+        }
+        return trimmed
+    }
+
+    private fun gzipBytes(input: ByteArray): ByteArray {
+        val bos = ByteArrayOutputStream(input.size)
+        GZIPOutputStream(bos).use { it.write(input) }
+        return bos.toByteArray()
+    }
+
+    private fun gunzipBytes(input: ByteArray): ByteArray {
+        return GZIPInputStream(ByteArrayInputStream(input)).use { it.readBytes() }
+    }
+
+    fun encryptEnvelope(
+        sessionKey: ByteArray,
+        sessionId: String,
+        bundleJson: String,
+        enableCompression: Boolean = true
+    ): JSONObject {
         val nonce = ByteArray(12).also { rng.nextBytes(it) }
         val aad = "MV-DROP-ENVELOPE:$sessionId".toByteArray(Charsets.UTF_8)
+        val rawPlain = bundleJson.toByteArray(Charsets.UTF_8)
+        var payload = rawPlain
+        var cmp = "none"
+        if (enableCompression && rawPlain.size >= 128) {
+            val zipped = gzipBytes(rawPlain)
+            if (zipped.size < rawPlain.size) {
+                payload = zipped
+                cmp = "gzip"
+            }
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(sessionKey, "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(aad)
-        val full = cipher.doFinal(bundleJson.toByteArray(Charsets.UTF_8))
+        val full = cipher.doFinal(payload)
+        rawPlain.fill(0)
+        if (payload !== rawPlain) payload.fill(0)
         val ct = full.copyOfRange(0, full.size - 16)
         val tag = full.copyOfRange(full.size - 16, full.size)
         return JSONObject().apply {
@@ -156,6 +204,8 @@ object MvDropCrypto {
             put("nonceBase64", Base64.encodeToString(nonce, Base64.NO_WRAP))
             put("tagBase64", Base64.encodeToString(tag, Base64.NO_WRAP))
             put("ciphertextBase64", Base64.encodeToString(ct, Base64.NO_WRAP))
+            put("cmp", cmp)
+            put("rawBytes", rawPlain.size)
         }
     }
 
@@ -173,8 +223,12 @@ object MvDropCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(sessionKey, "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(aad)
-        val plain = cipher.doFinal(combined)
-        return String(plain, Charsets.UTF_8)
+        val decrypted = cipher.doFinal(combined)
+        val plain = if (envelope.optString("cmp") == "gzip") gunzipBytes(decrypted) else decrypted
+        val text = String(plain, Charsets.UTF_8)
+        decrypted.fill(0)
+        if (plain !== decrypted) plain.fill(0)
+        return text
     }
 
     /**

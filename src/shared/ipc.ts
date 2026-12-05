@@ -10,6 +10,7 @@ import type {
   VaultManifest,
 } from './types';
 import type { IncomingDropOffer, MvDropSessionInfo } from '../main/sync/mvDropServer';
+import type { MvDropSyncDirection } from './mvDropCrypto';
 import type { GitHubUpdateCheckResult, MvUpdateProgressEvent } from './updater';
 
 export interface MvElectronApi {
@@ -78,16 +79,32 @@ export interface MvElectronApi {
   mvDropStartSession(options?: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
+    syncDirection?: MvDropSyncDirection;
+    askBeforeReceiving?: boolean;
     relayEnabled?: boolean;
     relayUrl?: string;
   }): Promise<MvDropSessionInfo>;
   mvDropSetOptions(options: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
+    syncDirection?: MvDropSyncDirection;
+    askBeforeReceiving?: boolean;
     preferredIp?: string;
     relayEnabled?: boolean;
     relayUrl?: string;
   }): Promise<MvDropSessionInfo | null>;
+  mvDropSyncWithPeer(args: {
+    tokenOrQr: string;
+    pairingCodeOverride?: string;
+    direction?: MvDropSyncDirection;
+  }): Promise<{
+    peerDeviceName: string;
+    connectedVia: string;
+    safetyCode: string;
+    sentItems: number;
+    receivedItems: number;
+    manifest: VaultManifest;
+  }>;
   mvDropEnsureFirewall(): Promise<{ ok: boolean; message: string }>;
   mvDropStartUsbBridge(): Promise<{ ok: boolean; message: string }>;
   mvDropExportFile(args: {

@@ -62,6 +62,7 @@ const api: MvElectronApi = {
   },
   mvDropStartSession: (options) => ipcRenderer.invoke('mv:dropStartSession', options),
   mvDropSetOptions: (options) => ipcRenderer.invoke('mv:dropSetOptions', options),
+  mvDropSyncWithPeer: (args) => ipcRenderer.invoke('mv:dropSyncWithPeer', args),
   mvDropEnsureFirewall: () => ipcRenderer.invoke('mv:dropEnsureFirewall'),
   mvDropStartUsbBridge: () => ipcRenderer.invoke('mv:dropStartUsbBridge'),
   mvDropExportFile: (args) => ipcRenderer.invoke('mv:dropExportFile', args),

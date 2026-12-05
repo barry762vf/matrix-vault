@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import type { VaultFolder, VaultItem } from './types';
 
 /**
@@ -20,12 +21,42 @@ export interface MvDropKeyPair {
   publicKeySpkiBase64: string;
 }
 
+export type MvDropSyncDirection = 'both' | 'send-only' | 'receive-only';
+
+export interface MvDropInventoryEntry {
+  id: string;
+  updatedAt: string;
+}
+
 export interface MvDropEncryptedEnvelope {
   protocol: 'MV-DROP-1';
   sessionId: string;
   nonceBase64: string;
   tagBase64: string;
   ciphertextBase64: string;
+  /** Optional lossless compression applied BEFORE AES-256-GCM encryption ('gzip' | 'none') */
+  cmp?: 'gzip' | 'none';
+  /** Uncompressed byte length (for UI savings telemetry only) */
+  rawBytes?: number;
+}
+
+export function encodeMvSyncToken(qrJson: string): string {
+  const b64url = Buffer.from(qrJson, 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+  return `MV1:${b64url}`;
+}
+
+export function decodeMvSyncToken(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (trimmed.startsWith('MV1:')) {
+    const body = trimmed.slice(4).trim().replace(/-/g, '+').replace(/_/g, '/');
+    const pad = body.length % 4 === 0 ? '' : '='.repeat(4 - (body.length % 4));
+    return Buffer.from(body + pad, 'base64').toString('utf8');
+  }
+  return trimmed;
 }
 
 export interface MvDropPayloadBundle {
@@ -123,16 +154,29 @@ export function computeSafetyCode(sessionKey: Buffer, sessionId: string): string
 export function encryptDropBundle(
   sessionKey: Buffer,
   sessionId: string,
-  bundle: MvDropPayloadBundle
+  bundle: MvDropPayloadBundle,
+  enableCompression = true
 ): MvDropEncryptedEnvelope {
   const nonce = crypto.randomBytes(12);
   const aad = Buffer.from(`MV-DROP-ENVELOPE:${sessionId}`, 'utf8');
   const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey, nonce);
   cipher.setAAD(aad);
-  const plain = Buffer.from(JSON.stringify(bundle), 'utf8');
-  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const rawPlain = Buffer.from(JSON.stringify(bundle), 'utf8');
+  let payloadToEncrypt = rawPlain;
+  let cmp: 'gzip' | 'none' = 'none';
+
+  if (enableCompression && rawPlain.length >= 128) {
+    const zipped = zlib.gzipSync(rawPlain, { level: 6 });
+    if (zipped.length < rawPlain.length) {
+      payloadToEncrypt = zipped;
+      cmp = 'gzip';
+    }
+  }
+
+  const encrypted = Buffer.concat([cipher.update(payloadToEncrypt), cipher.final()]);
   const tag = cipher.getAuthTag();
-  plain.fill(0);
+  rawPlain.fill(0);
+  if (payloadToEncrypt !== rawPlain) payloadToEncrypt.fill(0);
 
   return {
     protocol: 'MV-DROP-1',
@@ -140,6 +184,8 @@ export function encryptDropBundle(
     nonceBase64: nonce.toString('base64'),
     tagBase64: tag.toString('base64'),
     ciphertextBase64: encrypted.toString('base64'),
+    cmp,
+    rawBytes: rawPlain.length,
   };
 }
 
@@ -158,9 +204,12 @@ export function decryptDropBundle(
   const decipher = crypto.createDecipheriv('aes-256-gcm', sessionKey, nonce);
   decipher.setAAD(aad);
   decipher.setAuthTag(tag);
-  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const plain =
+    envelope.cmp === 'gzip' ? zlib.gunzipSync(decrypted) : decrypted;
   const parsed = JSON.parse(plain.toString('utf8')) as MvDropPayloadBundle;
-  plain.fill(0);
+  decrypted.fill(0);
+  if (plain !== decrypted) plain.fill(0);
   return parsed;
 }
 

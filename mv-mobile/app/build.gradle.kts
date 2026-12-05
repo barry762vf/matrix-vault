@@ -12,8 +12,8 @@ android {
         applicationId = "com.mv.vault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.3.1"
+        versionCode = 6
+        versionName = "1.4.0"
     }
 
     buildTypes {
@@ -59,4 +59,6 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // Lightweight pure-Java QR encoder for instant Phone <-> Phone & Phone <-> PC on-screen QR hosting
+    implementation("com.google.zxing:core:3.5.3")
 }

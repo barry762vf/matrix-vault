@@ -76,6 +76,9 @@ const NotesWorkspace = lazy(() =>
 const MvDropWorkspace = lazy(() =>
   import('./workspaces/MvDropWorkspace').then((m) => ({ default: m.MvDropWorkspace }))
 );
+const UpdatesWorkspace = lazy(() =>
+  import('./workspaces/UpdatesWorkspace').then((m) => ({ default: m.UpdatesWorkspace }))
+);
 const PhotoBookViewer = lazy(() =>
   import('./viewers/PhotoBookViewer').then((m) => ({ default: m.PhotoBookViewer }))
 );
@@ -124,6 +127,7 @@ type NavFilter =
   | { type: 'notes' }
   | { type: 'graph' }
   | { type: 'drop' }
+  | { type: 'updates' }
   | { type: 'trash' }
   | { type: 'folder'; folderId: string };
 
@@ -219,6 +223,7 @@ export const App: React.FC = () => {
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [clipSecondsLeft, setClipSecondsLeft] = useState<number>(0);
+  const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null);
   const [dropPreselect, setDropPreselect] = useState<{ itemIds: string[]; folderIds: string[] }>({
     itemIds: [],
     folderIds: [],
@@ -1773,6 +1778,29 @@ export const App: React.FC = () => {
                   <button
                     onClick={() => {
                       retroSfx.click();
+                      setNav({ type: 'updates' });
+                      setSelectedItemId(null);
+                      setMultiSelectedIds([]);
+                    }}
+                    className={`w-full text-left px-3 py-2 rounded-lg text-[13px] flex items-center justify-between transition-colors ${
+                      nav.type === 'updates'
+                        ? 'bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] text-white font-medium'
+                        : 'text-[var(--mv-text-muted)] hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Download size={15} className={nav.type === 'updates' ? 'text-[var(--mv-primary)]' : ''} />
+                      Updates
+                    </span>
+                    {availableUpdateVersion && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+                        v{availableUpdateVersion}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => {
+                      retroSfx.click();
                       setSettingsModal({ open: true, tab: 'transfers' });
                     }}
                     className="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[var(--mv-text-muted)] hover:text-white hover:bg-white/5 flex items-center justify-between transition-colors"
@@ -1950,6 +1978,15 @@ export const App: React.FC = () => {
                       setSession((prev) => (prev ? { ...prev, manifest: updated } : prev))
                     }
                     onCopySecret={handleCopySecret}
+                    onToast={showToast}
+                  />
+                </Suspense>
+              ) : nav.type === 'updates' && manifest ? (
+                <Suspense fallback={<ViewerLoadingFallback />}>
+                  <UpdatesWorkspace
+                    settings={settings}
+                    onUpdateSettings={updateSettings}
+                    onUpdateFound={(ver) => setAvailableUpdateVersion(ver)}
                     onToast={showToast}
                   />
                 </Suspense>

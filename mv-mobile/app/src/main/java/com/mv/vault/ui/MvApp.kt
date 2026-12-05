@@ -2,6 +2,11 @@ package com.mv.vault.ui
 
 import android.annotation.SuppressLint
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,15 +14,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -50,12 +52,12 @@ import java.time.Instant
 import java.util.UUID
 
 enum class MvTab(val label: String) {
-    OVERVIEW("Overview"),
+    OVERVIEW("Vault"),
     PASSWORDS("Passwords"),
     PEOPLE("People"),
     NOTES("Notes"),
-    INTEL("Intel Map"),
-    DROP("MV Drop")
+    INTEL("Map"),
+    DROP("Sync")
 }
 
 @Composable
@@ -116,8 +118,19 @@ fun MvMobileApp(
     var pairedBanner by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingDrop by remember { mutableStateOf<PendingMobileDrop?>(null) }
     var lastSyncBanner by remember { mutableStateOf<String?>(null) }
+    var transferProgress by remember { mutableStateOf(TransferProgressState("idle")) }
+    var syncDirection by remember { mutableStateOf("both") }
+    var askBeforeReceiving by remember { mutableStateOf(false) }
     var syncingNow by remember { mutableStateOf(false) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Item & Folder Management Dialogs
+    var confirmDeleteItem by remember { mutableStateOf<MvItem?>(null) }
+    var renameItemTarget by remember { mutableStateOf<MvItem?>(null) }
+    var moveItemTarget by remember { mutableStateOf<MvItem?>(null) }
+    var renameFolderTarget by remember { mutableStateOf<MvFolder?>(null) }
+    var confirmDeleteFolder by remember { mutableStateOf<MvFolder?>(null) }
+    var createFolderDialogOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(importedMvDropJson) {
         if (!importedMvDropJson.isNullOrBlank()) {
@@ -186,20 +199,21 @@ fun MvMobileApp(
         }
     }
 
-    /** Idempotent LWW merge matching PC mvDropServer.ts */
+    /** Idempotent O(1) LWW merge matching PC mvDropServer.ts (zero index-shift bugs!) */
     fun mergeIncomingDrop(cur: MvManifest, drop: PendingMobileDrop): Pair<MvManifest, Int> {
         val existingFolders = cur.folders.associateBy { it.id }.toMutableMap()
         for (f in drop.folders) {
             if (!existingFolders.containsKey(f.id)) existingFolders[f.id] = f
         }
 
-        val itemList = cur.items.toMutableList()
-        val idxById = itemList.withIndex().associate { it.value.id to it.index }.toMutableMap()
+        val byId = LinkedHashMap<String, MvItem>()
+        cur.items.forEach { byId[it.id] = it }
+        val newlyAdded = mutableListOf<MvItem>()
         var mergedCount = 0
 
         for (incoming in drop.items) {
-            val existingIdx = idxById[incoming.id]
-            if (existingIdx != null && incoming.updatedAt <= itemList[existingIdx].updatedAt) {
+            val existing = byId[incoming.id]
+            if (existing != null && incoming.updatedAt <= existing.updatedAt) {
                 continue
             }
             val finalItem = if (incoming.kind == "file" && incoming.file != null) {
@@ -212,30 +226,26 @@ fun MvMobileApp(
                 } else incoming
             } else incoming
 
-            if (existingIdx != null) {
-                itemList[existingIdx] = finalItem
+            if (existing != null) {
+                byId[finalItem.id] = finalItem
             } else {
-                itemList.add(0, finalItem)
-                idxById[finalItem.id] = 0
+                byId[finalItem.id] = finalItem
+                newlyAdded.add(finalItem)
             }
             mergedCount++
         }
 
-        return cur.copy(folders = existingFolders.values.toList(), items = itemList) to mergedCount
+        val updatedExisting = cur.items.map { byId[it.id] ?: it }
+        val finalItems = newlyAdded + updatedExisting
+        return cur.copy(folders = existingFolders.values.toList(), items = finalItems) to mergedCount
     }
 
     fun executeQrAutoSync(parsed: ParsedQrDrop, pairingCode: String) {
         val cur = manifest ?: return
         scope.launch {
             syncingNow = true
-            lastSyncBanner = when {
-                !parsed.relayChannelId.isNullOrBlank() ->
-                    "Connecting via Local Wi-Fi / Encrypted Relay / Bluetooth..."
-                !parsed.btMac.isNullOrBlank() ->
-                    "Auto-connecting via USB / Wi-Fi / Bluetooth RFCOMM..."
-                else ->
-                    "Auto-connecting via USB / Wi-Fi & ECDH P-256..."
-            }
+            transferProgress = TransferProgressState("connecting", peerName = parsed.deviceName, detail = "Connecting to ${parsed.deviceName}...")
+            lastSyncBanner = "Connecting securely to ${parsed.deviceName}..."
             try {
                 val res = dropEngine.autoSyncWithPc(
                     candidateIps = parsed.ips,
@@ -245,13 +255,24 @@ fun MvMobileApp(
                     btMac = parsed.btMac,
                     btChannel = parsed.btChannel,
                     relayChannelId = parsed.relayChannelId,
-                    relayUrl = parsed.relayUrl
+                    relayUrl = parsed.relayUrl,
+                    direction = syncDirection,
+                    onProgress = { st -> transferProgress = st }
                 )
-                val (merged, added) = mergeIncomingDrop(cur, res.receivedDrop)
-                persist(merged)
-                lastSyncBanner = "Synced via ${res.connectedVia} with ${res.peerDeviceName} · +$added received · ${res.sentCount} sent · Safety ${res.safetyCode}"
-                showToast("Synced via ${res.connectedVia} (+$added received)")
+                if (askBeforeReceiving && res.receivedDrop.items.isNotEmpty()) {
+                    pendingDrop = res.receivedDrop
+                    lastSyncBanner = "Received ${res.receivedDrop.items.size} item(s) from ${res.peerDeviceName} — tap Accept below · ↑ ${res.sentCount} sent"
+                    showToast("Approve incoming items from ${res.peerDeviceName}")
+                } else {
+                    val latestManifest = manifest ?: cur
+                    val (merged, added) = mergeIncomingDrop(latestManifest, res.receivedDrop)
+                    persist(merged)
+                    transferProgress = TransferProgressState("done", peerName = res.peerDeviceName, sentCount = res.sentCount, receivedCount = added, detail = "Synced via ${res.connectedVia} · Safety ${res.safetyCode}")
+                    lastSyncBanner = "Synced with ${res.peerDeviceName} (${res.connectedVia}) · ↑ ${res.sentCount} sent · ↓ $added received"
+                    showToast("Synced with ${res.peerDeviceName} (↑${res.sentCount} ↓$added)")
+                }
             } catch (e: Exception) {
+                transferProgress = TransferProgressState("error", detail = e.message ?: "Sync failed")
                 lastSyncBanner = "Sync failed: ${e.message}"
                 showToast(e.message ?: "Sync failed")
             } finally {
@@ -264,14 +285,28 @@ fun MvMobileApp(
         val cur = manifest ?: return
         scope.launch {
             syncingNow = true
-            lastSyncBanner = "Connecting over Native Bluetooth RFCOMM..."
+            transferProgress = TransferProgressState("connecting", peerName = device.name ?: "Bluetooth", detail = "Connecting over Bluetooth...")
             try {
-                val res = dropEngine.autoSyncOverBluetoothDevice(device, pairingCode, cur)
-                val (merged, added) = mergeIncomingDrop(cur, res.receivedDrop)
-                persist(merged)
-                lastSyncBanner = "Bluetooth QuickShare OK (${res.peerDeviceName}) · +$added received · ${res.sentCount} sent · Safety ${res.safetyCode}"
-                showToast("Bluetooth synced with ${res.peerDeviceName} (+$added received)")
+                val res = dropEngine.autoSyncOverBluetoothDevice(
+                    device = device,
+                    code = pairingCode,
+                    manifest = cur,
+                    direction = syncDirection,
+                    onProgress = { st -> transferProgress = st }
+                )
+                if (askBeforeReceiving && res.receivedDrop.items.isNotEmpty()) {
+                    pendingDrop = res.receivedDrop
+                    showToast("Approve incoming items from ${res.peerDeviceName}")
+                } else {
+                    val latestManifest = manifest ?: cur
+                    val (merged, added) = mergeIncomingDrop(latestManifest, res.receivedDrop)
+                    persist(merged)
+                    transferProgress = TransferProgressState("done", peerName = res.peerDeviceName, sentCount = res.sentCount, receivedCount = added, detail = "Bluetooth Sync · Safety ${res.safetyCode}")
+                    lastSyncBanner = "Bluetooth synced (${res.peerDeviceName}) · ↑ ${res.sentCount} sent · ↓ $added received"
+                    showToast("Bluetooth synced (↑${res.sentCount} ↓$added)")
+                }
             } catch (e: Exception) {
+                transferProgress = TransferProgressState("error", detail = e.message ?: "Bluetooth sync failed")
                 lastSyncBanner = "Bluetooth sync failed: ${e.message}"
                 showToast(e.message ?: "Bluetooth sync failed")
             } finally {
@@ -492,178 +527,267 @@ fun MvMobileApp(
                         }
                     ) { pad ->
                         Box(modifier = Modifier.fillMaxSize().padding(pad)) {
-                            when (activeTab) {
-                                MvTab.OVERVIEW -> OverviewWorkspaceMobile(
-                                    manifest = currentManifest,
-                                    repo = repo,
-                                    palette = palette,
-                                    isWide = isWideScreen,
-                                    activeFolderId = activeFolderId,
-                                    starredOnly = starredOnly,
-                                    unlockedFolderIds = unlockedFolderIds,
-                                    onSelectFolder = { f ->
-                                        if (f == null) {
-                                            activeFolderId = null
-                                        } else if (!f.pinHash.isNullOrBlank() && f.id !in unlockedFolderIds) {
-                                            pinUnlockFolder = f
-                                        } else {
-                                            activeFolderId = f.id
-                                        }
-                                    },
-                                    onToggleStarredFilter = { starredOnly = !starredOnly },
-                                    onScanQr = {
-                                        if (hasCameraPermission) showQrScanner = true
-                                        else onRequestCameraPermission()
-                                    },
-                                    onImportFile = onPickFileToImport,
-                                    onOpenDrop = { activeTab = MvTab.DROP },
-                                    onOpenIntelMap = { activeTab = MvTab.INTEL },
-                                    onOpenItem = { it ->
-                                        if (it.kind == "file") viewerItem = it
-                                        else if (it.kind == "password") activeTab = MvTab.PASSWORDS
-                                        else if (it.kind == "person") activeTab = MvTab.PEOPLE
-                                        else if (it.kind == "note") activeTab = MvTab.NOTES
-                                    },
-                                    onToggleFavorite = { id ->
-                                        persist(currentManifest.copy(items = currentManifest.items.map {
-                                            if (it.id == id) it.copy(favorite = !it.favorite, updatedAt = Instant.now().toString()) else it
-                                        }))
-                                    },
-                                    onDeleteItem = { id ->
-                                        persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
-                                        showToast("Deleted from encrypted vault")
-                                    }
-                                )
-                                MvTab.PASSWORDS -> PasswordsWorkspaceMobile(
-                                    items = currentManifest.items.filter { it.kind == "password" && it.password != null },
-                                    palette = palette,
-                                    onCopy = { v, lbl ->
-                                        onCopySensitive(v, lbl)
-                                        showToast("Copied $lbl (auto-clears in 20s)")
-                                    },
-                                    onToggleFavorite = { id ->
-                                        persist(currentManifest.copy(items = currentManifest.items.map {
-                                            if (it.id == id) it.copy(favorite = !it.favorite, updatedAt = Instant.now().toString()) else it
-                                        }))
-                                    }
-                                )
-                                MvTab.PEOPLE -> PeopleWorkspaceMobile(
-                                    items = currentManifest.items.filter { it.kind == "person" && it.person != null },
-                                    palette = palette,
-                                    onCopy = { v, lbl ->
-                                        onCopySensitive(v, lbl)
-                                        showToast("Copied $lbl")
-                                    }
-                                )
-                                MvTab.NOTES -> NotesWorkspaceMobile(
-                                    items = currentManifest.items.filter { it.kind == "note" && it.note != null },
-                                    palette = palette,
-                                    onCreateNote = { newNote ->
-                                        persist(currentManifest.copy(items = listOf(newNote) + currentManifest.items))
-                                    },
-                                    onUpdateItem = { updated ->
-                                        persist(currentManifest.copy(items = currentManifest.items.map {
-                                            if (it.id == updated.id) updated.copy(updatedAt = Instant.now().toString()) else it
-                                        }))
-                                    },
-                                    onDeleteItem = { id ->
-                                        persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
-                                        showToast("Note deleted from encrypted vault")
-                                    },
-                                    onDuplicateItem = { src ->
-                                        val now = Instant.now().toString()
-                                        val copy = src.copy(
-                                            id = "itm-${UUID.randomUUID().toString().take(12)}",
-                                            title = "${src.title} (Copy)",
-                                            createdAt = now,
-                                            updatedAt = now
-                                        )
-                                        persist(currentManifest.copy(items = listOf(copy) + currentManifest.items))
-                                        showToast("Duplicated \"${src.title}\"")
-                                    },
-                                    onCopyText = { text, label ->
-                                        onCopySensitive(text, label)
-                                        showToast("Copied $label (auto-clears in 20s)")
-                                    }
-                                )
-                                MvTab.INTEL -> MobileIntelMapTab(
-                                    folders = currentManifest.folders,
-                                    items = currentManifest.items,
-                                    palette = palette,
-                                    onOpenItem = { it ->
-                                        if (it.kind == "file") viewerItem = it
-                                        else if (it.kind == "password") activeTab = MvTab.PASSWORDS
-                                        else if (it.kind == "person") activeTab = MvTab.PEOPLE
-                                        else activeTab = MvTab.NOTES
-                                    }
-                                )
-                                MvTab.DROP -> MvDropWorkspaceMobile(
-                                    manifest = currentManifest,
-                                    palette = palette,
-                                    dropEngine = dropEngine,
-                                    session = dropSession,
-                                    pairedBanner = pairedBanner,
-                                    pendingDrop = pendingDrop,
-                                    lastSyncBanner = lastSyncBanner,
-                                    syncingNow = syncingNow,
-                                    hasBluetoothPermission = hasBluetoothPermission,
-                                    onRequestBluetoothPermission = onRequestBluetoothPermission,
-                                    onScanQr = {
-                                        if (hasCameraPermission) showQrScanner = true
-                                        else onRequestCameraPermission()
-                                    },
-                                    onDiscoveredPcSync = { pc, code ->
-                                        executeQrAutoSync(
-                                            ParsedQrDrop(pc.ips, pc.port, pc.sessionId, pc.deviceName, code, pc.btMac, pc.btChannel),
-                                            code
-                                        )
-                                    },
-                                    onManualAutoSync = { ip, port, code ->
-                                        executeQrAutoSync(
-                                            ParsedQrDrop(listOf(ip), port, "", "MV PC", code),
-                                            code
-                                        )
-                                    },
-                                    onUsbAutoSync = { code ->
-                                        executeQrAutoSync(
-                                            ParsedQrDrop(listOf("127.0.0.1"), MvDropEngine.DEFAULT_PORT, "", "MV PC (USB)", code),
-                                            code
-                                        )
-                                    },
-                                    onBluetoothAutoSync = { dev, code ->
-                                        executeBluetoothAutoSync(dev, code)
-                                    },
-                                    onExportMvDrop = { code ->
-                                        scope.launch {
-                                            try {
-                                                val encryptedJson = dropEngine.exportOfflineDropFile(code, currentManifest)
-                                                onSaveMvDropFile("MV-Mobile-Transfer.mvdrop", encryptedJson)
-                                                showToast("Choose where to save encrypted .mvdrop file")
-                                            } catch (e: Exception) {
-                                                showToast(e.message ?: "Export failed")
+                            AnimatedContent(
+                                targetState = activeTab,
+                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                                label = "tabTransition"
+                            ) { tab ->
+                                when (tab) {
+                                    MvTab.OVERVIEW -> OverviewWorkspaceMobile(
+                                        manifest = currentManifest,
+                                        repo = repo,
+                                        palette = palette,
+                                        isWide = isWideScreen,
+                                        activeFolderId = activeFolderId,
+                                        starredOnly = starredOnly,
+                                        unlockedFolderIds = unlockedFolderIds,
+                                        onSelectFolder = { f ->
+                                            if (f == null) {
+                                                activeFolderId = null
+                                            } else if (!f.pinHash.isNullOrBlank() && f.id !in unlockedFolderIds) {
+                                                pinUnlockFolder = f
+                                            } else {
+                                                activeFolderId = f.id
                                             }
+                                        },
+                                        onNewFolder = { createFolderDialogOpen = true },
+                                        onRenameFolder = { f -> renameFolderTarget = f },
+                                        onDeleteFolder = { f -> confirmDeleteFolder = f },
+                                        onToggleStarredFilter = { starredOnly = !starredOnly },
+                                        onScanQr = {
+                                            if (hasCameraPermission) showQrScanner = true
+                                            else onRequestCameraPermission()
+                                        },
+                                        onImportFile = onPickFileToImport,
+                                        onOpenDrop = { activeTab = MvTab.DROP },
+                                        onOpenIntelMap = { activeTab = MvTab.INTEL },
+                                        onOpenItem = { it ->
+                                            if (it.kind == "file") viewerItem = it
+                                            else if (it.kind == "password") activeTab = MvTab.PASSWORDS
+                                            else if (it.kind == "person") activeTab = MvTab.PEOPLE
+                                            else if (it.kind == "note") activeTab = MvTab.NOTES
+                                        },
+                                        onToggleFavorite = { id ->
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == id) it.copy(favorite = !it.favorite, updatedAt = Instant.now().toString()) else it
+                                            }))
+                                        },
+                                        onRenameItem = { it -> renameItemTarget = it },
+                                        onMoveItem = { it -> moveItemTarget = it },
+                                        onRequestDeleteItem = { it -> confirmDeleteItem = it }
+                                    )
+                                    MvTab.PASSWORDS -> PasswordsWorkspaceMobile(
+                                        items = currentManifest.items.filter { it.kind == "password" && it.password != null },
+                                        folders = currentManifest.folders,
+                                        palette = palette,
+                                        onCopy = { v, lbl ->
+                                            onCopySensitive(v, lbl)
+                                            showToast("Copied $lbl (auto-clears in 20s)")
+                                        },
+                                        onToggleFavorite = { id ->
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == id) it.copy(favorite = !it.favorite, updatedAt = Instant.now().toString()) else it
+                                            }))
+                                        },
+                                        onCreateItem = { newItem ->
+                                            persist(currentManifest.copy(items = listOf(newItem) + currentManifest.items))
+                                            showToast("Saved \"${newItem.title}\"")
+                                        },
+                                        onUpdateItem = { updated ->
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == updated.id) updated.copy(updatedAt = Instant.now().toString()) else it
+                                            }))
+                                            showToast("Updated \"${updated.title}\"")
+                                        },
+                                        onDeleteItem = { id ->
+                                            persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
+                                            showToast("Password deleted")
                                         }
-                                    },
-                                    onPickMvDropImport = onPickMvDropFileToImport,
-                                    onSessionChanged = { dropSession = it },
-                                    onPaired = { n, c -> pairedBanner = n to c },
-                                    onPendingDrop = { pendingDrop = it },
-                                    onAcceptDrop = { drop ->
-                                        val (merged, added) = mergeIncomingDrop(currentManifest, drop)
-                                        persist(merged)
-                                        pendingDrop = null
-                                        showToast("Encrypted $added item(s) from ${drop.senderDeviceName}")
-                                    },
-                                    onDeclineDrop = {
-                                        pendingDrop = null
-                                        showToast("Drop declined & wiped")
-                                    },
-                                    onCopyCode = { c ->
-                                        onCopySensitive(c, "Pairing Code")
-                                        showToast("Copied Pairing Code")
-                                    },
-                                    onToast = { showToast(it) }
-                                )
+                                    )
+                                    MvTab.PEOPLE -> PeopleWorkspaceMobile(
+                                        items = currentManifest.items.filter { it.kind == "person" && it.person != null },
+                                        folders = currentManifest.folders,
+                                        palette = palette,
+                                        onCopy = { v, lbl ->
+                                            onCopySensitive(v, lbl)
+                                            showToast("Copied $lbl")
+                                        },
+                                        onCreateItem = { newItem ->
+                                            persist(currentManifest.copy(items = listOf(newItem) + currentManifest.items))
+                                            showToast("Added \"${newItem.title}\"")
+                                        },
+                                        onUpdateItem = { updated ->
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == updated.id) updated.copy(updatedAt = Instant.now().toString()) else it
+                                            }))
+                                            showToast("Updated \"${updated.title}\"")
+                                        },
+                                        onDeleteItem = { id ->
+                                            persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
+                                            showToast("Contact deleted")
+                                        }
+                                    )
+                                    MvTab.NOTES -> NotesWorkspaceMobile(
+                                        items = currentManifest.items.filter { it.kind == "note" && it.note != null },
+                                        palette = palette,
+                                        onCreateNote = { newNote ->
+                                            persist(currentManifest.copy(items = listOf(newNote) + currentManifest.items))
+                                        },
+                                        onUpdateItem = { updated ->
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == updated.id) updated.copy(updatedAt = Instant.now().toString()) else it
+                                            }))
+                                        },
+                                        onDeleteItem = { id ->
+                                            persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
+                                            showToast("Note deleted")
+                                        },
+                                        onDuplicateItem = { src ->
+                                            val now = Instant.now().toString()
+                                            val copy = src.copy(
+                                                id = "itm-${UUID.randomUUID().toString().take(12)}",
+                                                title = "${src.title} (Copy)",
+                                                createdAt = now,
+                                                updatedAt = now
+                                            )
+                                            persist(currentManifest.copy(items = listOf(copy) + currentManifest.items))
+                                            showToast("Duplicated \"${src.title}\"")
+                                        },
+                                        onCopyText = { text, label ->
+                                            onCopySensitive(text, label)
+                                            showToast("Copied $label (auto-clears in 20s)")
+                                        }
+                                    )
+                                    MvTab.INTEL -> MobileIntelMapTab(
+                                        folders = currentManifest.folders,
+                                        items = currentManifest.items,
+                                        palette = palette,
+                                        onOpenItem = { it ->
+                                            if (it.kind == "file") viewerItem = it
+                                            else if (it.kind == "password") activeTab = MvTab.PASSWORDS
+                                            else if (it.kind == "person") activeTab = MvTab.PEOPLE
+                                            else activeTab = MvTab.NOTES
+                                        }
+                                    )
+                                    MvTab.DROP -> MvDropWorkspaceMobile(
+                                        manifest = currentManifest,
+                                        palette = palette,
+                                        dropEngine = dropEngine,
+                                        session = dropSession,
+                                        pairedBanner = pairedBanner,
+                                        pendingDrop = pendingDrop,
+                                        lastSyncBanner = lastSyncBanner,
+                                        transferProgress = transferProgress,
+                                        syncingNow = syncingNow,
+                                        syncDirection = syncDirection,
+                                        askBeforeReceiving = askBeforeReceiving,
+                                        hasBluetoothPermission = hasBluetoothPermission,
+                                        onChangeSyncDirection = { dir ->
+                                            syncDirection = dir
+                                            dropEngine.updateHostOptions(dir, askBeforeReceiving)
+                                        },
+                                        onToggleAskBeforeReceiving = { ask ->
+                                            askBeforeReceiving = ask
+                                            dropEngine.updateHostOptions(syncDirection, ask)
+                                        },
+                                        onRequestBluetoothPermission = onRequestBluetoothPermission,
+                                        onScanQr = {
+                                            if (hasCameraPermission) showQrScanner = true
+                                            else onRequestCameraPermission()
+                                        },
+                                        onSyncWithToken = { token, override ->
+                                            val parsed = MvDropEngine.parseQrPayload(token)
+                                            if (parsed == null) {
+                                                showToast("Invalid Sync Code")
+                                            } else {
+                                                val code = override ?: parsed.embeddedCode
+                                                if (code.isNullOrBlank()) {
+                                                    qrNeedsCode = parsed
+                                                } else {
+                                                    executeQrAutoSync(parsed, code)
+                                                }
+                                            }
+                                        },
+                                        onStartPhoneHost = {
+                                            val s = dropEngine.startHostSession(
+                                                enableBluetooth = true,
+                                                enableRelay = true,
+                                                syncDirection = syncDirection,
+                                                askBeforeReceiving = askBeforeReceiving,
+                                                manifestProvider = { manifest },
+                                                onPaired = { n, c -> scope.launch { pairedBanner = n to c } },
+                                                onIncomingDrop = { d -> scope.launch { pendingDrop = d; showToast("Incoming items from ${d.senderDeviceName}") } },
+                                                onAutoMergedSync = { d, sentCount, peerName ->
+                                                    scope.launch {
+                                                        val curM = manifest ?: return@launch
+                                                        val (merged, added) = mergeIncomingDrop(curM, d)
+                                                        if (added > 0 || d.folders.isNotEmpty()) persist(merged)
+                                                        lastSyncBanner = "Synced with $peerName · ↑ $sentCount sent · ↓ $added received"
+                                                        showToast("Synced with $peerName (↑$sentCount ↓$added)")
+                                                    }
+                                                },
+                                                onTransferProgress = { st -> scope.launch { transferProgress = st } }
+                                            )
+                                            dropSession = s
+                                            showToast("Your QR is ready — scan from another Phone or PC!")
+                                        },
+                                        onStopPhoneHost = {
+                                            dropEngine.stopHostSession()
+                                            dropSession = null
+                                            pairedBanner = null
+                                            transferProgress = TransferProgressState("idle")
+                                            showToast("QR sharing stopped")
+                                        },
+                                        onDiscoveredPcSync = { pc, code ->
+                                            executeQrAutoSync(
+                                                ParsedQrDrop(pc.ips, pc.port, pc.sessionId, pc.deviceName, code, pc.btMac, pc.btChannel),
+                                                code
+                                            )
+                                        },
+                                        onManualAutoSync = { ip, port, code ->
+                                            executeQrAutoSync(
+                                                ParsedQrDrop(listOf(ip), port, "", "MV Device", code),
+                                                code
+                                            )
+                                        },
+                                        onUsbAutoSync = { code ->
+                                            executeQrAutoSync(
+                                                ParsedQrDrop(listOf("127.0.0.1"), MvDropEngine.DEFAULT_PORT, "", "MV PC (USB)", code),
+                                                code
+                                            )
+                                        },
+                                        onBluetoothAutoSync = { dev, code ->
+                                            executeBluetoothAutoSync(dev, code)
+                                        },
+                                        onExportMvDrop = { code ->
+                                            scope.launch {
+                                                try {
+                                                    val encryptedJson = dropEngine.exportOfflineDropFile(code, currentManifest)
+                                                    onSaveMvDropFile("MV-Mobile-Transfer.mvdrop", encryptedJson)
+                                                    showToast("Choose where to save encrypted .mvdrop file")
+                                                } catch (e: Exception) {
+                                                    showToast(e.message ?: "Export failed")
+                                                }
+                                            }
+                                        },
+                                        onPickMvDropImport = onPickMvDropFileToImport,
+                                        onAcceptDrop = { drop ->
+                                            val (merged, added) = mergeIncomingDrop(currentManifest, drop)
+                                            persist(merged)
+                                            pendingDrop = null
+                                            showToast("Saved $added item(s) from ${drop.senderDeviceName}")
+                                        },
+                                        onDeclineDrop = {
+                                            pendingDrop = null
+                                            showToast("Incoming items declined")
+                                        },
+                                        onCopyText = { txt, lbl ->
+                                            onCopySensitive(txt, lbl)
+                                            showToast("Copied $lbl")
+                                        },
+                                        onToast = { showToast(it) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -835,9 +959,11 @@ fun MvMobileApp(
                 )
             }
 
-            // Unified Creation Studio Dialog
+            // Unified Creation Studio Dialog (with Folder Picker!)
             if (showCreateStudio && currentManifest != null) {
                 CreationStudioDialogMobile(
+                    folders = currentManifest.folders,
+                    defaultFolderId = activeFolderId,
                     palette = palette,
                     onDismiss = { showCreateStudio = false },
                     onImportFile = {
@@ -847,7 +973,7 @@ fun MvMobileApp(
                     onSaveItem = { item ->
                         persist(currentManifest.copy(items = listOf(item) + currentManifest.items))
                         showCreateStudio = false
-                        showToast("Encrypted \"${item.title}\"")
+                        showToast("Saved \"${item.title}\"")
                     },
                     onCreateFolder = { folder ->
                         persist(currentManifest.copy(folders = currentManifest.folders + folder))
@@ -855,6 +981,202 @@ fun MvMobileApp(
                         showCreateStudio = false
                         showToast("Created folder \"${folder.name}\"")
                     }
+                )
+            }
+
+            // Quick New Folder Dialog
+            if (createFolderDialogOpen && currentManifest != null) {
+                var newName by remember { mutableStateOf("") }
+                var newPin by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { createFolderDialogOpen = false },
+                    containerColor = palette.panel,
+                    title = { Text("New Folder", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Folder Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = newPin, onValueChange = { newPin = it }, label = { Text("Optional Folder PIN (4+ chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = newName.isNotBlank(),
+                            onClick = {
+                                val now = Instant.now().toString()
+                                val id = "fld-${UUID.randomUUID().toString().take(10)}"
+                                val pinHash = if (newPin.trim().length >= 4) MvVaultCrypto.hashFolderPin(id, newPin.trim()) else null
+                                val folder = MvFolder(id, newName.trim(), null, "folder", "#10e87a", pinHash, now, now)
+                                persist(currentManifest.copy(folders = currentManifest.folders + folder))
+                                if (pinHash != null) unlockedFolderIds = unlockedFolderIds + id
+                                createFolderDialogOpen = false
+                                showToast("Created folder \"${folder.name}\"")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
+                        ) { Text("Create", fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = { TextButton(onClick = { createFolderDialogOpen = false }) { Text("Cancel", color = palette.muted) } }
+                )
+            }
+
+            // Rename Folder Dialog
+            val renFld = renameFolderTarget
+            if (renFld != null && currentManifest != null) {
+                var draftName by remember(renFld.id) { mutableStateOf(renFld.name) }
+                AlertDialog(
+                    onDismissRequest = { renameFolderTarget = null },
+                    containerColor = palette.panel,
+                    title = { Text("Rename Folder", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = {
+                        OutlinedTextField(value = draftName, onValueChange = { draftName = it }, label = { Text("Folder Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = draftName.isNotBlank(),
+                            onClick = {
+                                val now = Instant.now().toString()
+                                persist(currentManifest.copy(folders = currentManifest.folders.map {
+                                    if (it.id == renFld.id) it.copy(name = draftName.trim(), updatedAt = now) else it
+                                }))
+                                renameFolderTarget = null
+                                showToast("Renamed folder")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
+                        ) { Text("Save", fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = { TextButton(onClick = { renameFolderTarget = null }) { Text("Cancel", color = palette.muted) } }
+                )
+            }
+
+            // Delete Folder Confirmation Dialog (moves items safely back to Root!)
+            val delFld = confirmDeleteFolder
+            if (delFld != null && currentManifest != null) {
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteFolder = null },
+                    containerColor = palette.panel,
+                    title = { Text("Delete Folder?", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = { Text("Remove folder \"${delFld.name}\"? Items inside will stay safely in your vault root.", color = palette.muted, fontSize = 14.sp) },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val now = Instant.now().toString()
+                                persist(currentManifest.copy(
+                                    folders = currentManifest.folders.filterNot { it.id == delFld.id },
+                                    items = currentManifest.items.map {
+                                        if (it.folderId == delFld.id) it.copy(folderId = null, updatedAt = now) else it
+                                    }
+                                ))
+                                if (activeFolderId == delFld.id) activeFolderId = null
+                                confirmDeleteFolder = null
+                                showToast("Deleted folder \"${delFld.name}\"")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White)
+                        ) { Text("Delete Folder", fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmDeleteFolder = null }) { Text("Cancel", color = palette.muted) } }
+                )
+            }
+
+            // Rename Item Dialog
+            val renItem = renameItemTarget
+            if (renItem != null && currentManifest != null) {
+                var draftTitle by remember(renItem.id) { mutableStateOf(renItem.title) }
+                AlertDialog(
+                    onDismissRequest = { renameItemTarget = null },
+                    containerColor = palette.panel,
+                    title = { Text("Rename Item", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = {
+                        OutlinedTextField(value = draftTitle, onValueChange = { draftTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = draftTitle.isNotBlank(),
+                            onClick = {
+                                val now = Instant.now().toString()
+                                persist(currentManifest.copy(items = currentManifest.items.map {
+                                    if (it.id == renItem.id) it.copy(title = draftTitle.trim(), updatedAt = now) else it
+                                }))
+                                renameItemTarget = null
+                                showToast("Renamed item")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
+                        ) { Text("Save", fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = { TextButton(onClick = { renameItemTarget = null }) { Text("Cancel", color = palette.muted) } }
+                )
+            }
+
+            // Move Item to Folder Dialog
+            val movItem = moveItemTarget
+            if (movItem != null && currentManifest != null) {
+                AlertDialog(
+                    onDismissRequest = { moveItemTarget = null },
+                    containerColor = palette.panel,
+                    title = { Text("Move \"${movItem.title}\"", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                color = if (movItem.folderId == null) palette.primary.copy(alpha = 0.2f) else palette.bg,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (movItem.folderId == null) palette.primary else palette.border),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    persist(currentManifest.copy(items = currentManifest.items.map {
+                                        if (it.id == movItem.id) it.copy(folderId = null, updatedAt = Instant.now().toString()) else it
+                                    }))
+                                    moveItemTarget = null
+                                    showToast("Moved to Vault Root")
+                                }
+                            ) {
+                                Text("Vault Root (No Folder)", color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
+                            }
+                            currentManifest.folders.forEach { f ->
+                                val isCur = movItem.folderId == f.id
+                                Surface(
+                                    color = if (isCur) palette.primary.copy(alpha = 0.2f) else palette.bg,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (isCur) palette.primary else palette.border),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        persist(currentManifest.copy(items = currentManifest.items.map {
+                                            if (it.id == movItem.id) it.copy(folderId = f.id, updatedAt = Instant.now().toString()) else it
+                                        }))
+                                        moveItemTarget = null
+                                        showToast("Moved to \"${f.name}\"")
+                                    }
+                                ) {
+                                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Default.Folder, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                        Text(f.name, color = Color.White, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = { TextButton(onClick = { moveItemTarget = null }) { Text("Close", color = palette.muted) } }
+                )
+            }
+
+            // Confirm Delete Item Dialog (Prevents accidental 1-tap deletion!)
+            val delItem = confirmDeleteItem
+            if (delItem != null && currentManifest != null) {
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteItem = null },
+                    containerColor = palette.panel,
+                    title = { Text("Delete Item?", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = { Text("Permanently remove \"${delItem.title}\" from your encrypted vault?", color = palette.muted, fontSize = 14.sp) },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == delItem.id }))
+                                confirmDeleteItem = null
+                                showToast("Deleted \"${delItem.title}\"")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White)
+                        ) { Text("Delete", fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmDeleteItem = null }) { Text("Cancel", color = palette.muted) } }
                 )
             }
 
@@ -1099,6 +1421,9 @@ private fun OverviewWorkspaceMobile(
     starredOnly: Boolean,
     unlockedFolderIds: Set<String>,
     onSelectFolder: (MvFolder?) -> Unit,
+    onNewFolder: () -> Unit,
+    onRenameFolder: (MvFolder) -> Unit,
+    onDeleteFolder: (MvFolder) -> Unit,
     onToggleStarredFilter: () -> Unit,
     onScanQr: () -> Unit,
     onImportFile: () -> Unit,
@@ -1106,7 +1431,9 @@ private fun OverviewWorkspaceMobile(
     onOpenIntelMap: () -> Unit,
     onOpenItem: (MvItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onDeleteItem: (String) -> Unit
+    onRenameItem: (MvItem) -> Unit,
+    onMoveItem: (MvItem) -> Unit,
+    onRequestDeleteItem: (MvItem) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     val filteredItems = remember(manifest.items, activeFolderId, starredOnly, search) {
@@ -1219,49 +1546,86 @@ private fun OverviewWorkspaceMobile(
             }
         }
 
-        // Visual Folders Shelf (with PIN lock indicators)
-        if (manifest.folders.isNotEmpty()) {
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (activeFolderId != null) "FOLDER: ${manifest.folders.find { it.id == activeFolderId }?.name ?: ""}" else "FOLDERS",
-                        color = palette.muted,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (activeFolderId != null) {
-                        TextButton(onClick = { onSelectFolder(null) }) {
-                            Text("All Folders", color = palette.primary, fontSize = 13.sp)
+        // Visual Folders Shelf (with + New Folder, Rename/Delete active folder, and PIN lock indicators)
+        item {
+            val activeFolderObj = manifest.folders.find { it.id == activeFolderId }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (activeFolderObj != null) "FOLDER: ${activeFolderObj.name}" else "FOLDERS",
+                    color = palette.muted,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (activeFolderObj != null) {
+                        IconButton(onClick = { onRenameFolder(activeFolderObj) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "Rename Folder", tint = palette.sky, modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(onClick = { onDeleteFolder(activeFolderObj) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Folder", tint = palette.danger, modifier = Modifier.size(18.dp))
+                        }
+                        TextButton(onClick = { onSelectFolder(null) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("All", color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        TextButton(onClick = onNewFolder, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("New Folder", color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(manifest.folders) { f ->
-                        val isSel = activeFolderId == f.id
-                        val isSealed = !f.pinHash.isNullOrBlank() && f.id !in unlockedFolderIds
-                        Surface(
-                            color = if (isSel) palette.primary.copy(alpha = 0.2f) else palette.elevated,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (isSel) palette.primary else palette.border),
-                            modifier = Modifier.clickable { onSelectFolder(if (isSel) null else f) }
+            }
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(manifest.folders, key = { it.id }) { f ->
+                    val isSel = activeFolderId == f.id
+                    val isSealed = !f.pinHash.isNullOrBlank() && f.id !in unlockedFolderIds
+                    val itemCount = manifest.items.count { it.folderId == f.id }
+                    Surface(
+                        color = if (isSel) palette.primary.copy(alpha = 0.2f) else palette.elevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (isSel) palette.primary else palette.border),
+                        modifier = Modifier.clickable { onSelectFolder(if (isSel) null else f) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Icon(Icons.Default.Folder, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
-                                Text(f.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                if (!f.pinHash.isNullOrBlank()) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = "PIN",
-                                        tint = if (isSealed) palette.amber else palette.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                            Text(f.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            if (itemCount > 0) {
+                                Text(itemCount.toString(), color = palette.muted, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
                             }
+                            if (!f.pinHash.isNullOrBlank()) {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = "PIN",
+                                    tint = if (isSealed) palette.amber else palette.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    Surface(
+                        color = palette.bg.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.clickable(onClick = onNewFolder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                            Text("Folder", color = palette.muted, fontSize = 13.5.sp)
                         }
                     }
                 }
@@ -1280,7 +1644,7 @@ private fun OverviewWorkspaceMobile(
                     Column(modifier = Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("No items yet", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         Spacer(Modifier.height(6.dp))
-                        Text("Tap Sync PC above to sync via Bluetooth, Wi-Fi, or USB, or tap + to add encrypted items.", color = palette.muted, fontSize = 13.5.sp)
+                        Text("Tap Sync PC above or tap + to add encrypted passwords, notes, contacts, or files.", color = palette.muted, fontSize = 13.5.sp)
                     }
                 }
             }
@@ -1296,7 +1660,9 @@ private fun OverviewWorkspaceMobile(
                             palette = palette,
                             onClick = { onOpenItem(item) },
                             onStar = { onToggleFavorite(item.id) },
-                            onDelete = { onDeleteItem(item.id) },
+                            onRename = { onRenameItem(item) },
+                            onMove = { onMoveItem(item) },
+                            onRequestDelete = { onRequestDeleteItem(item) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1316,14 +1682,18 @@ private fun UniformVaultCard(
     palette: MvPalette,
     onClick: () -> Unit,
     onStar: () -> Unit,
-    onDelete: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onRequestDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isPhoto = item.kind == "file" && item.file?.mimeType?.startsWith("image/") == true
+    var menuOpen by remember { mutableStateOf(false) }
+    val filePayload = item.file
+    val isPhoto = item.kind == "file" && filePayload?.mimeType?.startsWith("image/") == true
     val thumb = remember(item.id, isPhoto) {
-        if (!isPhoto || item.file == null) null
+        if (!isPhoto || filePayload == null) null
         else try {
-            val raw = repo.readBlob(item.file.blobId)
+            val raw = repo.readBlob(filePayload.blobId)
             val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
             BitmapFactory.decodeByteArray(raw, 0, raw.size, opts).also { raw.fill(0) }
         } catch (_: Exception) { null }
@@ -1333,8 +1703,8 @@ private fun UniformVaultCard(
         "password" -> Icons.Default.Key to palette.amber
         "person" -> Icons.Default.Person to palette.sky
         "note" -> Icons.Default.Description to palette.primary
-        else -> if (item.file?.extension?.lowercase() == "pdf") Icons.Default.PictureAsPdf to palette.danger
-        else Icons.Default.InsertDriveFile to palette.accent
+        else -> if (filePayload?.extension?.lowercase() == "pdf") Icons.Default.PictureAsPdf to palette.danger
+        else Icons.AutoMirrored.Filled.InsertDriveFile to palette.accent
     }
 
     Surface(
@@ -1375,7 +1745,7 @@ private fun UniformVaultCard(
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1383,14 +1753,41 @@ private fun UniformVaultCard(
                     Text(item.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        item.file?.extension?.uppercase() ?: item.kind.uppercase(),
+                        filePayload?.extension?.uppercase() ?: item.kind.uppercase(),
                         color = palette.muted,
                         fontSize = 11.5.sp,
                         maxLines = 1
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = palette.muted, modifier = Modifier.size(18.dp))
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = palette.muted, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = { menuOpen = false; onRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to Folder") },
+                            leadingIcon = { Icon(Icons.Default.DriveFileMove, contentDescription = null) },
+                            onClick = { menuOpen = false; onMove() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (item.favorite) "Unstar" else "Star") },
+                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                            onClick = { menuOpen = false; onStar() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = palette.danger) },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = palette.danger) },
+                            onClick = { menuOpen = false; onRequestDelete() }
+                        )
+                    }
                 }
             }
         }
@@ -1414,599 +1811,9 @@ private fun KpiBox(label: String, value: Int, color: Color, palette: MvPalette, 
 }
 
 @Composable
-private fun PasswordsWorkspaceMobile(
-    items: List<MvItem>,
-    palette: MvPalette,
-    onCopy: (String, String) -> Unit,
-    onToggleFavorite: (String) -> Unit
-) {
-    var filter by remember { mutableStateOf("All") }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var genPwd by remember { mutableStateOf(MvVaultCrypto.generatePassword(20)) }
-    var showGen by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            nowMs = System.currentTimeMillis()
-        }
-    }
-
-    val filtered = remember(items, filter) {
-        when (filter) {
-            "2FA" -> items.filter { !it.password?.totpSecret.isNullOrBlank() }
-            "Weak" -> items.filter { MvVaultCrypto.scorePassword(it.password?.password ?: "").first < 60 }
-            "Starred" -> items.filter { it.favorite }
-            else -> items
-        }
-    }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Passwords & 2FA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                OutlinedButton(
-                    onClick = { showGen = !showGen },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 42.dp)
-                ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Generator", color = Color.White, fontSize = 13.sp, maxLines = 1)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf("All", "2FA", "Weak", "Starred")) { tab ->
-                    FilterChip(
-                        selected = filter == tab,
-                        onClick = { filter = tab },
-                        label = { Text(tab, fontSize = 13.sp) }
-                    )
-                }
-            }
-        }
-
-        if (showGen) {
-            item {
-                Surface(
-                    color = palette.panel,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(genPwd, color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { genPwd = MvVaultCrypto.generatePassword(20) },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
-                            ) { Text("Random", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            OutlinedButton(onClick = { genPwd = MvVaultCrypto.generatePassphrase(4) }) {
-                                Text("Passphrase", fontSize = 12.sp, color = Color.White)
-                            }
-                            OutlinedButton(onClick = { onCopy(genPwd, "Generated Password") }) {
-                                Text("Copy", fontSize = 12.sp, color = palette.primary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        items(filtered, key = { it.id }) { item ->
-            val pwd = item.password!!
-            val (score, label) = MvVaultCrypto.scorePassword(pwd.password)
-            val totp = if (pwd.totpSecret.isNotBlank()) MvVaultCrypto.generateTotp(pwd.totpSecret, nowMs) else null
-
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(pwd.username.ifBlank { pwd.email }, color = palette.muted, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("$label $score%", color = if (score >= 70) palette.primary else palette.amber, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                            IconButton(onClick = { onToggleFavorite(item.id) }) {
-                                Icon(if (item.favorite) Icons.Default.Star else Icons.Default.StarBorder, contentDescription = null, tint = if (item.favorite) palette.amber else palette.muted)
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { onCopy(pwd.password, "Password") },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy Password", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                        }
-                        if (pwd.username.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = { onCopy(pwd.username, "Username") },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.heightIn(min = 46.dp)
-                            ) {
-                                Text("User", fontSize = 13.5.sp, color = Color.White, maxLines = 1)
-                            }
-                        }
-                    }
-
-                    if (totp != null) {
-                        Surface(
-                            color = palette.primary.copy(alpha = 0.1f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth().clickable { onCopy(totp.first, "2FA Code") }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "${totp.first.substring(0, 3)} ${totp.first.substring(3)}",
-                                    color = palette.primaryBright,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 19.sp
-                                )
-                                Text("2FA · ${totp.second}s", color = palette.muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PeopleWorkspaceMobile(
-    items: List<MvItem>,
-    palette: MvPalette,
-    onCopy: (String, String) -> Unit
-) {
-    var relFilter by remember { mutableStateOf("All") }
-    val filtered = remember(items, relFilter) {
-        if (relFilter == "All") items
-        else items.filter { (it.person?.relationship ?: "").contains(relFilter, ignoreCase = true) }
-    }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("People Dossiers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf("All", "Family", "Friends", "Work", "VIP")) { g ->
-                    FilterChip(selected = relFilter == g, onClick = { relFilter = g }, label = { Text(g, fontSize = 13.sp) })
-                }
-            }
-        }
-        items(filtered, key = { it.id }) { item ->
-            val p = item.person!!
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(p.fullName.ifBlank { item.title }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
-                    if (p.relationship.isNotBlank() || p.organization.isNotBlank()) {
-                        Text(listOf(p.relationship, p.organization).filter { it.isNotBlank() }.joinToString(" · "), color = palette.sky, fontSize = 13.5.sp)
-                    }
-                    p.phones.forEach { ph ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.bg.copy(alpha = 0.65f)).clickable { onCopy(ph, "Phone") }.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(ph, color = Color.White, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = palette.primary, modifier = Modifier.size(17.dp))
-                        }
-                    }
-                    p.emails.forEach { em ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.bg.copy(alpha = 0.65f)).clickable { onCopy(em, "Email") }.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(em, color = Color.White, fontSize = 14.sp)
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = palette.sky, modifier = Modifier.size(17.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@SuppressLint("MissingPermission")
-@Composable
-private fun MvDropWorkspaceMobile(
-    manifest: MvManifest,
-    palette: MvPalette,
-    dropEngine: MvDropEngine,
-    session: MobileDropSession?,
-    pairedBanner: Pair<String, String>?,
-    pendingDrop: PendingMobileDrop?,
-    lastSyncBanner: String?,
-    syncingNow: Boolean,
-    hasBluetoothPermission: Boolean,
-    onRequestBluetoothPermission: () -> Unit,
-    onScanQr: () -> Unit,
-    onDiscoveredPcSync: (DiscoveredPc, String) -> Unit,
-    onManualAutoSync: (String, Int, String) -> Unit,
-    onUsbAutoSync: (String) -> Unit,
-    onBluetoothAutoSync: (android.bluetooth.BluetoothDevice, String) -> Unit,
-    onExportMvDrop: (String) -> Unit,
-    onPickMvDropImport: () -> Unit,
-    onSessionChanged: (MobileDropSession?) -> Unit,
-    onPaired: (String, String) -> Unit,
-    onPendingDrop: (PendingMobileDrop) -> Unit,
-    onAcceptDrop: (PendingMobileDrop) -> Unit,
-    onDeclineDrop: () -> Unit,
-    onCopyCode: (String) -> Unit,
-    onToast: (String) -> Unit
-) {
-    var showManual by remember { mutableStateOf(false) }
-    var pcIp by remember { mutableStateOf("") }
-    var pcPort by remember { mutableStateOf(MvDropEngine.DEFAULT_PORT.toString()) }
-    var privateCode by remember { mutableStateOf("") }
-    var btRefreshTick by remember { mutableIntStateOf(0) }
-    var scanningLan by remember { mutableStateOf(false) }
-    var discoveredPcs by remember { mutableStateOf<List<DiscoveredPc>>(emptyList()) }
-    val bondedBt = remember(btRefreshTick, hasBluetoothPermission) { dropEngine.listPairedBluetoothDevices() }
-    val scope = rememberCoroutineScope()
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // 1. Primary Hero Card: 1-Scan QR Multi-Transport QuickShare Auto-Sync
-        item {
-            Surface(
-                color = palette.panel.copy(alpha = 0.95f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.5.dp, palette.primary.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = palette.primary, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("MV Drop QuickShare", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text("Wi-Fi · Encrypted Relay · Bluetooth · USB", color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-                    Text(
-                        "Scan your PC QR code once — MV Mobile tries local USB/Wi-Fi first, automatically uses the Zero-Knowledge Encrypted Relay through Kaspersky/Firewalls/4G, or falls back to Bluetooth!",
-                        color = palette.muted,
-                        fontSize = 13.5.sp,
-                        lineHeight = 19.sp
-                    )
-                    Button(
-                        enabled = !syncingNow,
-                        onClick = onScanQr,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                    ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (syncingNow) "Syncing Encrypted Vaults..." else "Scan PC QR & Auto-Sync",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1
-                        )
-                    }
-                    if (lastSyncBanner != null) {
-                        Surface(
-                            color = palette.bg.copy(alpha = 0.88f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                lastSyncBanner,
-                                color = palette.primaryBright,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Incoming Approval Card
-        if (pendingDrop != null) {
-            item {
-                Surface(
-                    color = palette.panel,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.5.dp, palette.primary),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Incoming Drop from ${pendingDrop.senderDeviceName}", color = palette.primaryBright, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text("Safety Code: ${pendingDrop.safetyCode} · ${pendingDrop.items.size} items", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 13.5.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { onAcceptDrop(pendingDrop) },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) { Text("Accept & Encrypt", fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1) }
-                            OutlinedButton(
-                                onClick = onDeclineDrop,
-                                border = BorderStroke(1.dp, palette.danger),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text("Decline", color = palette.danger, fontSize = 14.sp, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Direct Bluetooth QuickShare (Zero Wi-Fi Needed!) + USB Direct Sync
-        item {
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Bluetooth, contentDescription = null, tint = palette.sky, modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text("Bluetooth & USB QuickShare", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
-                                Text("Works with ZERO Wi-Fi or Firewall", color = palette.sky, fontSize = 12.sp)
-                            }
-                        }
-                        IconButton(onClick = { btRefreshTick++; onToast("Refreshed paired Bluetooth devices") }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Bluetooth", tint = palette.muted)
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = privateCode,
-                        onValueChange = { privateCode = it.uppercase() },
-                        label = { Text("PC Private Code (XXXX-XXXX)", fontSize = 13.5.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // 1-Tap USB Cable Direct Sync + Nearby LAN PC Discovery
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            enabled = !syncingNow && privateCode.trim().length >= 4,
-                            onClick = { onUsbAutoSync(privateCode.trim()) },
-                            border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.Usb, contentDescription = null, tint = palette.amber, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("USB Sync", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            enabled = !scanningLan && !syncingNow,
-                            onClick = {
-                                scope.launch {
-                                    scanningLan = true
-                                    try {
-                                        val found = dropEngine.discoverNearbyPcsOnLan()
-                                        discoveredPcs = found
-                                        onToast(if (found.isEmpty()) "No nearby PCs replied on Wi-Fi :45822" else "Found ${found.size} nearby PC(s)")
-                                    } finally {
-                                        scanningLan = false
-                                    }
-                                }
-                            },
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.WifiFind, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (scanningLan) "Scanning..." else "Scan Wi-Fi PCs", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                    }
-
-                    if (discoveredPcs.isNotEmpty()) {
-                        Text("NEARBY DISCOVERED PCs (ENTER CODE ABOVE & TAP)", color = palette.primary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        discoveredPcs.forEach { pc ->
-                            Button(
-                                enabled = !syncingNow && privateCode.trim().length >= 4,
-                                onClick = { onDiscoveredPcSync(pc, privateCode.trim()) },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary.copy(alpha = 0.18f), contentColor = Color.White),
-                                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.Computer, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Sync: ${pc.deviceName} (${pc.ips.firstOrNull() ?: "BT"})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-
-                    if (!hasBluetoothPermission) {
-                        Button(
-                            onClick = onRequestBluetoothPermission,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.sky, contentColor = Color(0xFF04120A)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Grant Bluetooth Permission", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        }
-                    } else if (bondedBt.isEmpty()) {
-                        Text(
-                            "Pair your Windows PC once in Android Bluetooth Settings, then tap Refresh above to see your PC here.",
-                            color = palette.muted,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
-                    } else {
-                        Text("PAIRED BLUETOOTH DEVICES (TAP TO SYNC)", color = palette.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        bondedBt.take(6).forEach { dev ->
-                            Button(
-                                enabled = !syncingNow && privateCode.trim().length >= 4,
-                                onClick = { onBluetoothAutoSync(dev, privateCode.trim()) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.sky.copy(alpha = 0.2f),
-                                    contentColor = Color.White
-                                ),
-                                border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.5f)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.BluetoothConnected, contentDescription = null, tint = palette.sky, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Bluetooth Sync: ${dev.name ?: dev.address}",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Air-Gapped Encrypted `.mvdrop` File Transfer (Works via Quick Share / USB / Nearby Share!)
-        item {
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Offline .mvdrop Encrypted File", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(
-                        "Export your encrypted vault with a Private Code and send via Windows Quick Share or USB, or import a .mvdrop file from PC.",
-                        color = palette.muted,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = {
-                                if (privateCode.trim().length < 4) onToast("Enter a Private Code (4+ chars) above first")
-                                else onExportMvDrop(privateCode.trim())
-                            },
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                        ) {
-                            Text("Export .mvdrop", color = palette.primaryBright, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onPickMvDropImport,
-                            border = BorderStroke(1.dp, palette.sky.copy(alpha = 0.55f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                        ) {
-                            Text("Import .mvdrop", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Phone Radar (Receive Mode) + Manual Wi-Fi IP
-        item {
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Phone Receive Radar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        if (session == null) {
-                            Button(
-                                onClick = {
-                                    val s = dropEngine.startHostSession(true, onPaired, onPendingDrop)
-                                    onSessionChanged(s)
-                                    onToast("Phone Radar active")
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                                modifier = Modifier.heightIn(min = 44.dp)
-                            ) { Text("Start", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                        } else {
-                            OutlinedButton(
-                                onClick = { dropEngine.stopHostSession(); onSessionChanged(null) },
-                                border = BorderStroke(1.dp, palette.danger),
-                                modifier = Modifier.heightIn(min = 44.dp)
-                            ) {
-                                Text("Stop", color = palette.danger, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                    if (session != null) {
-                        Surface(
-                            color = palette.bg,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth().clickable { onCopyCode(session.pairingCode) }
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("PRIVATE CODE (TAP TO COPY)", color = palette.muted, fontSize = 11.5.sp)
-                                Text(session.pairingCode, color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 26.sp)
-                                Text("${session.localIp}:${session.port} · BT RFCOMM: ${if (session.bluetoothActive) "ON" else "Ready"}", color = palette.sky, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    TextButton(onClick = { showManual = !showManual }) {
-                        Text(if (showManual) "Hide Manual Wi-Fi IP" else "Enter PC Wi-Fi IP & Port Manually", color = palette.muted, fontSize = 13.5.sp)
-                    }
-                    if (showManual) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = pcIp, onValueChange = { pcIp = it }, label = { Text("PC Wi-Fi IP") }, singleLine = true, modifier = Modifier.weight(2f))
-                            OutlinedTextField(value = pcPort, onValueChange = { pcPort = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        OutlinedButton(
-                            enabled = !syncingNow && pcIp.isNotBlank() && pcPort.isNotBlank() && privateCode.isNotBlank(),
-                            onClick = { onManualAutoSync(pcIp.trim(), pcPort.trim().toIntOrNull() ?: MvDropEngine.DEFAULT_PORT, privateCode.trim()) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        ) { Text("Connect & Two-Way Sync", color = palette.primaryBright, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun CreationStudioDialogMobile(
+    folders: List<MvFolder>,
+    defaultFolderId: String?,
     palette: MvPalette,
     onDismiss: () -> Unit,
     onImportFile: () -> Unit,
@@ -2018,6 +1825,7 @@ private fun CreationStudioDialogMobile(
     var f1 by remember { mutableStateOf("") }
     var f2 by remember { mutableStateOf("") }
     var f3 by remember { mutableStateOf("") }
+    var chosenFolderId by remember { mutableStateOf(defaultFolderId) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2069,6 +1877,26 @@ private fun CreationStudioDialogMobile(
                         OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Optional Folder PIN (4+ chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                 }
+
+                if (kind != "folder" && folders.isNotEmpty()) {
+                    Text("Save in Folder", color = palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = chosenFolderId == null,
+                                onClick = { chosenFolderId = null },
+                                label = { Text("Default", fontSize = 12.sp) }
+                            )
+                        }
+                        items(folders) { fld ->
+                            FilterChip(
+                                selected = chosenFolderId == fld.id,
+                                onClick = { chosenFolderId = fld.id },
+                                label = { Text(fld.name, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -2082,9 +1910,9 @@ private fun CreationStudioDialogMobile(
                         onCreateFolder(MvFolder(id, t, null, "folder", "#10e87a", pinHash, now, now))
                     } else {
                         val item = when (kind) {
-                            "password" -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "password", "fld-passwords", t, emptyList(), false, "", now, now, password = MvPasswordPayload(t, f1, "", f2, "", "other", f3))
-                            "person" -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "person", "fld-people", t, emptyList(), false, "", now, now, person = MvPersonPayload(t, f1, "", listOfNotNull(f2.ifBlank { null }), listOfNotNull(f3.ifBlank { null })))
-                            else -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "note", "fld-docs", t, emptyList(), false, "", now, now, note = MvNotePayload(f1, "markdown"))
+                            "password" -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "password", chosenFolderId ?: "fld-passwords", t, emptyList(), false, "", now, now, password = MvPasswordPayload(t, f1, "", f2, "", "other", f3))
+                            "person" -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "person", chosenFolderId ?: "fld-people", t, emptyList(), false, "", now, now, person = MvPersonPayload(t, f1, "", listOfNotNull(f2.ifBlank { null }), listOfNotNull(f3.ifBlank { null })))
+                            else -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "note", chosenFolderId ?: "fld-docs", t, emptyList(), false, "", now, now, note = MvNotePayload(f1, "markdown"))
                         }
                         onSaveItem(item)
                     }
