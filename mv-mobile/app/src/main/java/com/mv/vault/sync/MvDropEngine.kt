@@ -64,7 +64,9 @@ data class ParsedQrDrop(
     val deviceName: String,
     val embeddedCode: String?,
     val btMac: String? = null,
-    val btChannel: Int? = null
+    val btChannel: Int? = null,
+    val relayChannelId: String? = null,
+    val relayUrl: String? = null
 )
 
 data class DiscoveredPc(
@@ -85,23 +87,23 @@ data class BidirectionalSyncResult(
 )
 
 /**
- * Multi-Transport Zero-Knowledge MV Drop QuickShare Engine for Android (v1.2.0):
- * 1. USB Cable Direct (`127.0.0.1:45821` via PC ADB Reverse — 100+ MB/s, zero Wi-Fi)
- * 2. Instant First-Responder Wi-Fi / Hotspot Probe + Zero-Knowledge UDP LAN Discovery (:45822)
- * 3. Native Bluetooth RFCOMM QuickShare (SDP + Direct Channel Fallback bypassing OEM SDP caches!)
+ * Multi-Transport Zero-Knowledge MV Drop QuickShare Engine for Android (v1.3.1):
+ * 1. USB Cable Direct (`127.0.0.1:45821`) & Instant First-Responder Wi-Fi / Hotspot LAN Probe (1.3s)
+ * 2. Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1` over HTTPS 443 — bypasses Kaspersky / Firewalls / AP Isolation / 4G!)
+ * 3. Native Bluetooth RFCOMM QuickShare (SDP + Direct Channel Fallback)
  * 4. Air-Gapped Encrypted `.mvdrop` Transfer Files (PBKDF2 + AES-256-GCM)
  */
 class MvDropEngine(private val repo: VaultRepository) {
     companion object {
         const val DEFAULT_PORT = 45821
         const val DISCOVERY_PORT = 45822
+        const val DEFAULT_RELAY_URL = "https://ppng.io"
         val MV_BLUETOOTH_UUID: UUID = UUID.fromString("a7d93e10-4b2f-4e9c-9a18-0d6c2f7b1101")
 
         fun parseQrPayload(raw: String): ParsedQrDrop? {
             return try {
                 val obj = JSONObject(raw.trim())
-                val port = obj.optInt("p", DEFAULT_PORT)
-                if (port <= 0) return null
+                val port = obj.optInt("p", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT }
                 val list = mutableListOf<String>()
                 val h = obj.optString("h")
                 if (h.isNotBlank()) list.add(h)
@@ -114,7 +116,9 @@ class MvDropEngine(private val repo: VaultRepository) {
                 }
                 val btMac = obj.optString("bt").ifBlank { null }
                 val btChannel = obj.optInt("btCh", 0).takeIf { it > 0 }
-                if (list.isEmpty() && btMac == null) return null
+                val relayChannelId = obj.optString("r").ifBlank { null }
+                val relayUrl = obj.optString("ru").ifBlank { null }
+                if (list.isEmpty() && btMac == null && relayChannelId == null) return null
                 ParsedQrDrop(
                     ips = list,
                     port = port,
@@ -122,7 +126,9 @@ class MvDropEngine(private val repo: VaultRepository) {
                     deviceName = obj.optString("d", "MV PC"),
                     embeddedCode = obj.optString("c").ifBlank { null },
                     btMac = btMac,
-                    btChannel = btChannel
+                    btChannel = btChannel,
+                    relayChannelId = relayChannelId,
+                    relayUrl = relayUrl
                 )
             } catch (_: Exception) {
                 null
@@ -250,16 +256,19 @@ class MvDropEngine(private val repo: VaultRepository) {
             coroutineScope {
                 val jobs = allTargets.map { ip ->
                     launch {
+                        var conn: HttpURLConnection? = null
                         try {
-                            val conn = (URL("http://$ip:$port/mv-drop/ping").openConnection() as HttpURLConnection).apply {
+                            conn = (URL("http://$ip:$port/mv-drop/ping").openConnection() as HttpURLConnection).apply {
                                 requestMethod = "GET"
-                                connectTimeout = 2200
-                                readTimeout = 2200
+                                connectTimeout = 1300
+                                readTimeout = 1300
                             }
                             if (conn.responseCode in 200..299) {
                                 winner.complete(ip)
                             }
                         } catch (_: Exception) {
+                        } finally {
+                            try { conn?.disconnect() } catch (_: Exception) {}
                         }
                     }
                 }
@@ -311,9 +320,11 @@ class MvDropEngine(private val repo: VaultRepository) {
         }
 
     /**
-     * QuickShare Multi-Transport Bidirectional Auto-Sync:
-     * 1. Races USB Direct (`127.0.0.1`) + all PC Wi-Fi IPs (instant first responder)
-     * 2. If Wi-Fi/USB is unreachable, AUTOMATICALLY falls back to Native Bluetooth RFCOMM (`btMac`, `btChannel`)!
+     * QuickShare 4-Layer Zero-Knowledge Bidirectional Auto-Sync:
+     * 1. Races USB Direct (`127.0.0.1`) + all PC Wi-Fi IPs (1.3s instant first responder, zero internet)
+     * 2. If LAN is blocked (Kaspersky / Windows Firewall / AP Isolation / 4G), AUTOMATICALLY switches to
+     *    Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1` over HTTPS 443 — full ECDH + AES-256-GCM E2EE!)
+     * 3. If offline / relay unavailable, AUTOMATICALLY falls back to Native Bluetooth RFCOMM (`btMac`, `btChannel`)!
      */
     suspend fun autoSyncWithPc(
         candidateIps: List<String>,
@@ -321,8 +332,11 @@ class MvDropEngine(private val repo: VaultRepository) {
         code: String,
         manifest: MvManifest,
         btMac: String? = null,
-        btChannel: Int? = null
+        btChannel: Int? = null,
+        relayChannelId: String? = null,
+        relayUrl: String? = null
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
+        // Layer 1: Instant Local USB / Wi-Fi LAN Race (0-1.3s, zero internet)
         val reachableIp = findReachableIpOrNull(candidateIps, port)
         if (reachableIp != null) {
             val base = "http://$reachableIp:$port"
@@ -337,20 +351,124 @@ class MvDropEngine(private val repo: VaultRepository) {
             )
         }
 
-        // Automatic QuickShare Bluetooth RFCOMM Fallback (Works with ZERO Wi-Fi & ZERO Firewall!)
+        // Layer 2: Zero-Knowledge Encrypted Blind Relay (HTTPS 443 — works through Kaspersky, Firewalls & 4G/5G!)
+        var relayErrMsg: String? = null
+        if (!relayChannelId.isNullOrBlank()) {
+            try {
+                return@withContext autoSyncOverBlindRelay(
+                    relayBaseUrl = relayUrl ?: DEFAULT_RELAY_URL,
+                    channelId = relayChannelId,
+                    code = code,
+                    manifest = manifest
+                )
+            } catch (relayErr: Exception) {
+                val msg = relayErr.message ?: "Relay failed"
+                // Never mask a wrong Private Code or cryptographic authentication failure!
+                if (
+                    msg.contains("Invalid Private", ignoreCase = true) ||
+                    msg.contains("Too many failed", ignoreCase = true) ||
+                    msg.contains("cryptographic verification", ignoreCase = true)
+                ) {
+                    throw relayErr
+                }
+                relayErrMsg = msg
+            }
+        }
+
+        // Layer 3: Automatic Offline QuickShare Bluetooth RFCOMM Fallback
         if (!btMac.isNullOrBlank()) {
             try {
                 return@withContext autoSyncOverBluetoothMac(btMac, code, manifest, btChannel)
             } catch (btErr: Exception) {
+                val relayNote = if (relayErrMsg != null) " Relay: $relayErrMsg." else ""
                 throw IllegalStateException(
-                    "Wi-Fi unreachable & Bluetooth fallback failed (${btErr.message}). Pair your PC in Android Bluetooth Settings once, or use Scan Nearby PCs / USB Bridge / .mvdrop file."
+                    "Wi-Fi blocked,$relayNote Bluetooth fallback failed (${btErr.message}). Check internet on both devices or use USB Bridge / .mvdrop file."
                 )
             }
         }
 
+        if (relayErrMsg != null) {
+            throw IllegalStateException(
+                "Local Wi-Fi blocked and Encrypted Relay failed ($relayErrMsg). Make sure MV Drop is open on PC and both devices have internet (or use USB Bridge / .mvdrop)."
+            )
+        }
+
         throw IllegalStateException(
-            "Could not reach PC over Wi-Fi/USB. Tap your paired PC in 'Bluetooth & USB QuickShare' below, or click 'Allow Firewall' / 'USB Bridge' on PC."
+            "Could not reach PC over Wi-Fi/USB. Update PC app to v1.3.1 for Encrypted Blind Relay, or use Bluetooth / USB Bridge / .mvdrop file."
         )
+    }
+
+    /**
+     * Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1`) over stateless RAM-only HTTPS 443 pipe.
+     * Relay never sees the Private Pairing Code, ECDH private keys, session keys, or plaintext vault items.
+     */
+    suspend fun autoSyncOverBlindRelay(
+        relayBaseUrl: String,
+        channelId: String,
+        code: String,
+        manifest: MvManifest
+    ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
+        val cleanBase = relayBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_URL }
+        require(
+            cleanBase.startsWith("https://") ||
+                cleanBase.startsWith("http://127.0.0.1") ||
+                cleanBase.startsWith("http://localhost")
+        ) { "Encrypted Relay requires HTTPS" }
+        require(Regex("^[a-fA-F0-9]{16,64}$").matches(channelId)) { "Invalid relay channel ID" }
+
+        val reqId = MvVaultCrypto.randomBytes(8).joinToString("") { "%02x".format(it) }
+
+        // Step 0: Knock on PC's blind relay channel
+        relayPost("$cleanBase/mv1-$channelId-knock", JSONObject().put("reqId", reqId).toString())
+
+        // Step 1: Receive PC ephemeral ECDH hello (public key + salt)
+        val hello = JSONObject(relayGet("$cleanBase/mv1-$channelId-s1-hello-$reqId"))
+        val sid = hello.getString("sessionId")
+        val peerName = hello.optString("deviceName", "MV PC")
+        val kp = MvDropCrypto.generateEphemeralKeyPair()
+        val key = MvDropCrypto.deriveSessionKey(
+            kp.private,
+            hello.getString("hostPubSpkiBase64"),
+            code,
+            hello.getString("sessionSaltBase64")
+        )
+        try {
+            // Step 2: Send Phone ECDH pubkey + Private-Code HMAC proof
+            val pairReq = JSONObject().apply {
+                put("clientPubSpkiBase64", MvDropCrypto.publicKeyToSpkiBase64(kp))
+                put("clientProofBase64", MvDropCrypto.computePairProof(key, sid, "client"))
+                put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            }.toString()
+            relayPost("$cleanBase/mv1-$channelId-s2-pair-$reqId", pairReq)
+
+            // Step 3: Receive PC mutual HMAC proof BEFORE transmitting any vault data!
+            val pairResp = JSONObject(relayGet("$cleanBase/mv1-$channelId-s3-ack-$reqId"))
+            require(pairResp.optBoolean("ok")) { pairResp.optString("error", "Invalid Private Pairing Code") }
+            require(MvDropCrypto.verifyPairProof(key, sid, "host", pairResp.getString("hostProofBase64"))) {
+                "PC cryptographic verification failed"
+            }
+
+            // Step 4: Send AES-256-GCM encrypted Phone vault envelope
+            val phoneBundle = buildPhoneBundleJson(manifest)
+            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString())
+            relayPost("$cleanBase/mv1-$channelId-s4-req-$reqId", reqEnv.toString())
+
+            // Step 5: Receive AES-256-GCM encrypted PC delta envelope
+            val replyEnv = JSONObject(relayGet("$cleanBase/mv1-$channelId-s5-res-$reqId"))
+            val replyPlain = MvDropCrypto.decryptEnvelope(key, replyEnv)
+            val safety = MvDropCrypto.computeSafetyCode(key, sid)
+            val received = parseBundleToDrop(JSONObject(replyPlain), safety)
+
+            BidirectionalSyncResult(
+                peerDeviceName = peerName,
+                connectedVia = "Encrypted Relay (E2EE)",
+                safetyCode = safety,
+                sentCount = manifest.items.size,
+                receivedDrop = received
+            )
+        } finally {
+            key.fill(0)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -867,6 +985,53 @@ class MvDropEngine(private val repo: VaultRepository) {
             items = (0 until iArr.length()).map { MvItem.fromJson(iArr.getJSONObject(it)) },
             blobsBase64 = blobs
         )
+    }
+
+    private fun relayGet(url: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 90000
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: "{\"error\":\"Relay HTTP $code\"}"
+            if (code !in 200..299) {
+                throw IllegalStateException("Relay HTTP $code")
+            }
+            return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun relayPost(url: String, body: String): String {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15000
+            readTimeout = 90000
+            useCaches = false
+            setFixedLengthStreamingMode(bytes.size)
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        try {
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                throw IllegalStateException("Relay HTTP $code")
+            }
+            return text
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun httpGet(url: String): String {

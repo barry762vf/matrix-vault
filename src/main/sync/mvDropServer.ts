@@ -27,6 +27,7 @@ import type { VaultManager } from '../vault/vaultManager';
 
 export const MV_DROP_DEFAULT_PORT = 45821;
 export const MV_DROP_DISCOVERY_PORT = 45822;
+export const MV_DROP_DEFAULT_RELAY = 'https://ppng.io';
 
 export interface MvDropSessionInfo {
   active: boolean;
@@ -43,6 +44,11 @@ export interface MvDropSessionInfo {
   btChannel: number | null;
   btError: string | null;
   usbBridgeActive: boolean;
+  relayEnabled: boolean;
+  relayActive: boolean;
+  relayUrl: string;
+  relayChannelId: string | null;
+  relayError: string | null;
   qrSvgDataUrl: string;
   qrPayload: string;
   expiresAt: string;
@@ -179,6 +185,13 @@ export class MvDropServer {
   private btChannel: number | null = null;
   private btError: string | null = null;
   private usbBridgeActive = false;
+  private relayEnabled = true;
+  private relayActive = false;
+  private relayUrl = MV_DROP_DEFAULT_RELAY;
+  private relayChannelId: string | null = null;
+  private relayError: string | null = null;
+  private relayAbort: AbortController | null = null;
+  private relayLoopToken = 0;
   private qrSvgDataUrl = '';
   private qrPayload = '';
   private expiresAt = '';
@@ -208,6 +221,11 @@ export class MvDropServer {
       btChannel: this.btChannel,
       btError: this.btError,
       usbBridgeActive: this.usbBridgeActive,
+      relayEnabled: this.relayEnabled,
+      relayActive: this.relayActive,
+      relayUrl: this.relayUrl,
+      relayChannelId: this.relayChannelId,
+      relayError: this.relayError,
       qrSvgDataUrl: this.qrSvgDataUrl,
       qrPayload: this.qrPayload,
       expiresAt: this.expiresAt,
@@ -479,6 +497,10 @@ export class MvDropServer {
         payloadObj.btCh = this.btChannel;
       }
     }
+    if (this.relayEnabled && this.relayChannelId) {
+      payloadObj.r = this.relayChannelId;
+      payloadObj.ru = this.relayUrl;
+    }
     if (this.includeCodeInQr) {
       payloadObj.c = this.pairingCode;
     }
@@ -491,10 +513,24 @@ export class MvDropServer {
     });
   }
 
+  private normalizeRelayUrl(raw?: string): string {
+    const trimmed = (raw || MV_DROP_DEFAULT_RELAY).trim().replace(/\/+$/, '');
+    if (
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('http://127.0.0.1') ||
+      trimmed.startsWith('http://localhost')
+    ) {
+      return trimmed;
+    }
+    return MV_DROP_DEFAULT_RELAY;
+  }
+
   public async setQrOptions(opts: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
     preferredIp?: string;
+    relayEnabled?: boolean;
+    relayUrl?: string;
   }): Promise<MvDropSessionInfo | null> {
     if (!this.server) return null;
     if (typeof opts.includeCodeInQr === 'boolean') this.includeCodeInQr = opts.includeCodeInQr;
@@ -506,13 +542,364 @@ export class MvDropServer {
         ...this.allLocalIps.filter((ip) => ip !== opts.preferredIp),
       ];
     }
+
+    const relayChanged =
+      typeof opts.relayEnabled === 'boolean' || typeof opts.relayUrl === 'string';
+    if (typeof opts.relayEnabled === 'boolean') this.relayEnabled = opts.relayEnabled;
+    if (typeof opts.relayUrl === 'string') this.relayUrl = this.normalizeRelayUrl(opts.relayUrl);
+
+    if (relayChanged) {
+      this.stopRelayLoop();
+      if (this.relayEnabled) {
+        if (!this.relayChannelId) {
+          this.relayChannelId = crypto.randomBytes(16).toString('hex');
+        }
+        this.startRelayLoop(os.hostname() || 'MV-PC');
+      }
+    }
+
     await this.rebuildQr();
     return this.getStatus();
+  }
+
+  private buildHelloPayload(deviceName: string): Record<string, unknown> {
+    return {
+      protocol: 'MV-DROP-1',
+      capabilities: ['sync-v2', 'push', 'pull', 'relay-v1'],
+      sessionId: this.sessionId,
+      deviceName,
+      hostPubSpkiBase64: this.keyPair!.publicKeySpkiBase64,
+      sessionSaltBase64: this.sessionSaltBase64,
+      hasStagedPull: Boolean(this.stagedBundle),
+      stagedItemCount: this.stagedBundle?.items.length || 0,
+    };
+  }
+
+  private handlePairPayload(body: {
+    clientPubSpkiBase64?: string;
+    clientProofBase64?: string;
+    clientDeviceName?: string;
+  }): { status: number; body: Record<string, unknown> } {
+    if (this.failedAttempts >= 5) {
+      return {
+        status: 429,
+        body: { ok: false, error: 'Too many failed code attempts. Restart session.' },
+      };
+    }
+    const { clientPubSpkiBase64, clientProofBase64, clientDeviceName } = body || {};
+    if (!clientPubSpkiBase64 || !clientProofBase64) {
+      return { status: 400, body: { ok: false, error: 'Missing ECDH handshake fields' } };
+    }
+
+    const derivedKey = deriveDropSessionKey(
+      this.keyPair!.privateKey,
+      clientPubSpkiBase64,
+      this.pairingCode,
+      this.sessionSaltBase64
+    );
+
+    const valid = verifyPairProof(derivedKey, this.sessionId, 'client', clientProofBase64);
+    if (!valid) {
+      derivedKey.fill(0);
+      this.failedAttempts += 1;
+      return { status: 403, body: { ok: false, error: 'Invalid Private Pairing Code' } };
+    }
+
+    if (this.sessionKey) this.sessionKey.fill(0);
+    this.sessionKey = derivedKey;
+    const safetyCode = computeSafetyCode(derivedKey, this.sessionId);
+    this.pairedPeer = {
+      deviceName: String(clientDeviceName || 'MV Mobile').slice(0, 60),
+      safetyCode,
+      pairedAt: new Date().toISOString(),
+    };
+    this.onEvent('mv-drop:paired', this.pairedPeer);
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        hostProofBase64: computePairProof(derivedKey, this.sessionId, 'host'),
+        safetyCode,
+        hasStagedPull: Boolean(this.stagedBundle),
+        stagedItemCount: this.stagedBundle?.items.length || 0,
+      },
+    };
+  }
+
+  private async handleSyncEnvelope(
+    envelope: MvDropEncryptedEnvelope,
+    deviceName: string
+  ): Promise<MvDropEncryptedEnvelope> {
+    if (!this.sessionKey || !this.pairedPeer) {
+      throw new Error('Device must pair with Private Code first');
+    }
+    const phoneBundle = decryptDropBundle(this.sessionKey, envelope);
+
+    const phoneItemIds = new Map<string, string>();
+    for (const pit of phoneBundle.items || []) {
+      phoneItemIds.set(pit.id, pit.updatedAt || '');
+    }
+
+    // 1. Merge Phone -> PC (preserving original IDs so future syncs deduplicate cleanly!)
+    const receivedCount = await this.mergeBundleIntoVault(phoneBundle);
+
+    // 2. Build PC -> Phone delta (all active PC folders + all active PC items missing or newer on Phone)
+    const manifest = this.vaultManager.getManifest();
+    const activeFolders = manifest.folders.filter((f) => !f.deletedAt);
+    const pcItemsForPhone = manifest.items.filter((it) => {
+      if (it.deletedAt) return false;
+      const phoneUpdated = phoneItemIds.get(it.id);
+      if (!phoneUpdated) return true;
+      return (it.updatedAt || '') > phoneUpdated;
+    });
+
+    const blobs: Record<string, string> = {};
+    for (const it of pcItemsForPhone) {
+      if (it.kind === 'file' && it.file?.blobId && !blobs[it.file.blobId]) {
+        // Keep single auto-sync responsive (skip >25MB huge videos in instant sync; user can send selectively)
+        if ((it.file.size || 0) <= 25 * 1024 * 1024) {
+          const buf = await this.vaultManager.readBlobBuffer(it.file.blobId);
+          blobs[it.file.blobId] = buf.toString('base64');
+          buf.fill(0);
+        }
+      }
+      if (
+        it.kind === 'person' &&
+        it.person?.avatarBlobId &&
+        !blobs[it.person.avatarBlobId]
+      ) {
+        const buf = await this.vaultManager.readBlobBuffer(it.person.avatarBlobId);
+        blobs[it.person.avatarBlobId] = buf.toString('base64');
+        buf.fill(0);
+      }
+    }
+
+    const replyBundle: MvDropPayloadBundle = {
+      protocol: 'MV-DROP-1',
+      senderDeviceName: deviceName,
+      sentAt: new Date().toISOString(),
+      folders: activeFolders,
+      items: pcItemsForPhone,
+      blobs,
+    };
+
+    const replyEnvelope = encryptDropBundle(this.sessionKey, this.sessionId, replyBundle);
+    this.lastSyncSummary = {
+      peerName: phoneBundle.senderDeviceName || this.pairedPeer.deviceName,
+      safetyCode: this.pairedPeer.safetyCode,
+      receivedItems: receivedCount,
+      sentItems: pcItemsForPhone.length,
+      syncedAt: new Date().toISOString(),
+    };
+    this.onEvent('mv-drop:synced', {
+      ...this.lastSyncSummary,
+      manifest: this.vaultManager.getManifest(),
+    });
+    return replyEnvelope;
+  }
+
+  private async relayFetchText(
+    url: string,
+    method: 'GET' | 'POST',
+    parentSignal: AbortSignal,
+    timeoutMs: number,
+    jsonBody?: unknown
+  ): Promise<string> {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const init: RequestInit = {
+        method,
+        signal: controller.signal,
+        headers: {
+          'Cache-Control': 'no-cache',
+        },
+      };
+      if (method === 'POST') {
+        const buf = Buffer.from(JSON.stringify(jsonBody ?? {}), 'utf8');
+        init.body = buf;
+        init.headers = {
+          'Content-Type': 'application/json',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'no-cache',
+        };
+      }
+      const res = await fetch(url, init);
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(`Relay HTTP ${res.status}`);
+      }
+      return text;
+    } finally {
+      clearTimeout(timer);
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+
+  /**
+   * Zero-Knowledge Encrypted Blind Relay Loop (`MV-RELAY-1`):
+   * Uses outbound-only HTTPS 443 over a stateless RAM-only Piping Server (`https://ppng.io` by default)
+   * so QR Sync succeeds through Kaspersky Firewall, Windows Firewall, mesh AP isolation, and 4G/5G.
+   *
+   * Zero-Knowledge Guarantee:
+   * - Relay NEVER receives the Private Pairing Code, ECDH private keys, or session keys.
+   * - All vault payloads (`s4-req` / `s5-res`) are strictly AES-256-GCM encrypted envelopes
+   *   authenticated by mutual HMAC-SHA256 proof BEFORE vault data is ever transmitted.
+   */
+  private startRelayLoop(deviceName: string): void {
+    this.stopRelayLoop();
+    if (!this.relayEnabled || !this.relayChannelId) return;
+
+    const abort = new AbortController();
+    this.relayAbort = abort;
+    const loopToken = ++this.relayLoopToken;
+    const base = this.relayUrl;
+    const ch = this.relayChannelId;
+
+    this.relayActive = true;
+    this.relayError = null;
+
+    const sleepAbortable = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (abort.signal.aborted) {
+          resolve();
+          return;
+        }
+        const t = setTimeout(() => {
+          abort.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(t);
+          resolve();
+        };
+        abort.signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    void (async () => {
+      while (
+        !abort.signal.aborted &&
+        this.relayLoopToken === loopToken &&
+        this.server &&
+        this.relayEnabled
+      ) {
+        try {
+          // Step 0: Silently wait for Phone knock (zero data transferred while idle)
+          const knockRaw = await this.relayFetchText(
+            `${base}/mv1-${ch}-knock`,
+            'GET',
+            abort.signal,
+            120_000
+          );
+          if (abort.signal.aborted || this.relayLoopToken !== loopToken) break;
+          this.relayActive = true;
+          this.relayError = null;
+
+          let knockObj: { reqId?: string } = {};
+          try {
+            knockObj = JSON.parse(knockRaw || '{}');
+          } catch {
+            continue;
+          }
+          const reqId = String(knockObj.reqId || '').trim();
+          if (!/^[a-fA-F0-9]{8,40}$/.test(reqId)) continue;
+
+          // Step 1: Send ephemeral ECDH hello (public key + random salt only)
+          await this.relayFetchText(
+            `${base}/mv1-${ch}-s1-hello-${reqId}`,
+            'POST',
+            abort.signal,
+            30_000,
+            this.buildHelloPayload(deviceName)
+          );
+
+          // Step 2: Receive Phone ECDH pubkey + client HMAC proof
+          const pairRaw = await this.relayFetchText(
+            `${base}/mv1-${ch}-s2-pair-${reqId}`,
+            'GET',
+            abort.signal,
+            30_000
+          );
+          const pairBody = JSON.parse(pairRaw || '{}') as {
+            clientPubSpkiBase64?: string;
+            clientProofBase64?: string;
+            clientDeviceName?: string;
+          };
+
+          // Step 3: Verify Private Pairing Code proof & send Host HMAC proof
+          const pairRes = this.handlePairPayload(pairBody);
+          await this.relayFetchText(
+            `${base}/mv1-${ch}-s3-ack-${reqId}`,
+            'POST',
+            abort.signal,
+            30_000,
+            pairRes.body
+          );
+          if (!pairRes.body.ok) {
+            continue;
+          }
+
+          // Step 4: Receive Phone AES-256-GCM encrypted vault envelope
+          const envRaw = await this.relayFetchText(
+            `${base}/mv1-${ch}-s4-req-${reqId}`,
+            'GET',
+            abort.signal,
+            90_000
+          );
+          const envelope = JSON.parse(envRaw) as MvDropEncryptedEnvelope;
+
+          // Step 5: Merge & send PC AES-256-GCM encrypted delta envelope
+          const replyEnvelope = await this.handleSyncEnvelope(envelope, deviceName);
+          await this.relayFetchText(
+            `${base}/mv1-${ch}-s5-res-${reqId}`,
+            'POST',
+            abort.signal,
+            90_000,
+            replyEnvelope
+          );
+        } catch (err) {
+          if (abort.signal.aborted || this.relayLoopToken !== loopToken) break;
+          const isTimeout = err instanceof Error && err.name === 'AbortError';
+          if (!isTimeout) {
+            this.relayError =
+              err instanceof Error ? err.message : 'Relay connection interrupted';
+            await sleepAbortable(1800);
+          }
+        }
+      }
+      if (this.relayLoopToken === loopToken) {
+        this.relayActive = false;
+      }
+    })();
+  }
+
+  private stopRelayLoop(): void {
+    this.relayLoopToken += 1;
+    if (this.relayAbort) {
+      try {
+        this.relayAbort.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      this.relayAbort = null;
+    }
+    this.relayActive = false;
+    this.relayError = null;
   }
 
   public async startSession(options?: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
+    relayEnabled?: boolean;
+    relayUrl?: string;
   }): Promise<MvDropSessionInfo> {
     this.stopSession();
     if (!this.vaultManager.isUnlocked()) {
@@ -521,6 +908,10 @@ export class MvDropServer {
 
     this.includeCodeInQr = options?.includeCodeInQr ?? true;
     this.autoApproveSync = options?.autoApproveSync ?? true;
+    this.relayEnabled = options?.relayEnabled ?? true;
+    this.relayUrl = this.normalizeRelayUrl(options?.relayUrl);
+    this.relayChannelId = this.relayEnabled ? crypto.randomBytes(16).toString('hex') : null;
+    this.relayError = null;
     this.sessionId = crypto.randomBytes(12).toString('hex');
     this.pairingCode = generatePrivatePairingCode();
     this.sessionSaltBase64 = crypto.randomBytes(16).toString('base64');
@@ -552,70 +943,15 @@ export class MvDropServer {
         }
 
         if (req.method === 'GET' && req.url === '/mv-drop/hello') {
-          res.end(
-            JSON.stringify({
-              protocol: 'MV-DROP-1',
-              capabilities: ['sync-v2', 'push', 'pull'],
-              sessionId: this.sessionId,
-              deviceName,
-              hostPubSpkiBase64: this.keyPair!.publicKeySpkiBase64,
-              sessionSaltBase64: this.sessionSaltBase64,
-              hasStagedPull: Boolean(this.stagedBundle),
-              stagedItemCount: this.stagedBundle?.items.length || 0,
-            })
-          );
+          res.end(JSON.stringify(this.buildHelloPayload(deviceName)));
           return;
         }
 
         if (req.method === 'POST' && req.url === '/mv-drop/pair') {
-          if (this.failedAttempts >= 5) {
-            res.statusCode = 429;
-            res.end(JSON.stringify({ error: 'Too many failed code attempts. Restart session.' }));
-            return;
-          }
           const body = await readJsonBody(req, 64 * 1024);
-          const { clientPubSpkiBase64, clientProofBase64, clientDeviceName } = body || {};
-          if (!clientPubSpkiBase64 || !clientProofBase64) {
-            res.statusCode = 400;
-            res.end(JSON.stringify({ error: 'Missing ECDH handshake fields' }));
-            return;
-          }
-
-          const derivedKey = deriveDropSessionKey(
-            this.keyPair!.privateKey,
-            clientPubSpkiBase64,
-            this.pairingCode,
-            this.sessionSaltBase64
-          );
-
-          const valid = verifyPairProof(derivedKey, this.sessionId, 'client', clientProofBase64);
-          if (!valid) {
-            derivedKey.fill(0);
-            this.failedAttempts += 1;
-            res.statusCode = 403;
-            res.end(JSON.stringify({ error: 'Invalid Private Pairing Code' }));
-            return;
-          }
-
-          if (this.sessionKey) this.sessionKey.fill(0);
-          this.sessionKey = derivedKey;
-          const safetyCode = computeSafetyCode(derivedKey, this.sessionId);
-          this.pairedPeer = {
-            deviceName: String(clientDeviceName || 'MV Mobile').slice(0, 60),
-            safetyCode,
-            pairedAt: new Date().toISOString(),
-          };
-          this.onEvent('mv-drop:paired', this.pairedPeer);
-
-          res.end(
-            JSON.stringify({
-              ok: true,
-              hostProofBase64: computePairProof(derivedKey, this.sessionId, 'host'),
-              safetyCode,
-              hasStagedPull: Boolean(this.stagedBundle),
-              stagedItemCount: this.stagedBundle?.items.length || 0,
-            })
-          );
+          const pairRes = this.handlePairPayload(body);
+          res.statusCode = pairRes.status;
+          res.end(JSON.stringify(pairRes.body));
           return;
         }
 
@@ -628,69 +964,7 @@ export class MvDropServer {
             return;
           }
           const envelope = (await readJsonBody(req)) as MvDropEncryptedEnvelope;
-          const phoneBundle = decryptDropBundle(this.sessionKey, envelope);
-
-          const phoneItemIds = new Map<string, string>();
-          for (const pit of phoneBundle.items || []) {
-            phoneItemIds.set(pit.id, pit.updatedAt || '');
-          }
-
-          // 1. Merge Phone -> PC (preserving original IDs so future syncs deduplicate cleanly!)
-          const receivedCount = await this.mergeBundleIntoVault(phoneBundle);
-
-          // 2. Build PC -> Phone delta (all active PC folders + all active PC items missing or newer on Phone)
-          const manifest = this.vaultManager.getManifest();
-          const activeFolders = manifest.folders.filter((f) => !f.deletedAt);
-          const pcItemsForPhone = manifest.items.filter((it) => {
-            if (it.deletedAt) return false;
-            const phoneUpdated = phoneItemIds.get(it.id);
-            if (!phoneUpdated) return true;
-            return (it.updatedAt || '') > phoneUpdated;
-          });
-
-          const blobs: Record<string, string> = {};
-          for (const it of pcItemsForPhone) {
-            if (it.kind === 'file' && it.file?.blobId && !blobs[it.file.blobId]) {
-              // Keep single auto-sync responsive (skip >25MB huge videos in instant sync; user can send selectively)
-              if ((it.file.size || 0) <= 25 * 1024 * 1024) {
-                const buf = await this.vaultManager.readBlobBuffer(it.file.blobId);
-                blobs[it.file.blobId] = buf.toString('base64');
-                buf.fill(0);
-              }
-            }
-            if (
-              it.kind === 'person' &&
-              it.person?.avatarBlobId &&
-              !blobs[it.person.avatarBlobId]
-            ) {
-              const buf = await this.vaultManager.readBlobBuffer(it.person.avatarBlobId);
-              blobs[it.person.avatarBlobId] = buf.toString('base64');
-              buf.fill(0);
-            }
-          }
-
-          const replyBundle: MvDropPayloadBundle = {
-            protocol: 'MV-DROP-1',
-            senderDeviceName: deviceName,
-            sentAt: new Date().toISOString(),
-            folders: activeFolders,
-            items: pcItemsForPhone,
-            blobs,
-          };
-
-          const replyEnvelope = encryptDropBundle(this.sessionKey, this.sessionId, replyBundle);
-          this.lastSyncSummary = {
-            peerName: phoneBundle.senderDeviceName || this.pairedPeer.deviceName,
-            safetyCode: this.pairedPeer.safetyCode,
-            receivedItems: receivedCount,
-            sentItems: pcItemsForPhone.length,
-            syncedAt: new Date().toISOString(),
-          };
-          this.onEvent('mv-drop:synced', {
-            ...this.lastSyncSummary,
-            manifest: this.vaultManager.getManifest(),
-          });
-
+          const replyEnvelope = await this.handleSyncEnvelope(envelope, deviceName);
           res.end(JSON.stringify(replyEnvelope));
           return;
         }
@@ -797,6 +1071,9 @@ export class MvDropServer {
     // Launch Native Windows Bluetooth RFCOMM QuickShare bridge (zero Wi-Fi needed!)
     await this.startBluetoothBridge(this.port);
     this.startUdpDiscoveryResponder(deviceName);
+    if (this.relayEnabled) {
+      this.startRelayLoop(deviceName);
+    }
     await this.rebuildQr();
 
     const expDate = new Date(Date.now() + 15 * 60 * 1000);
@@ -1082,6 +1359,8 @@ export class MvDropServer {
   }
 
   public stopSession(): void {
+    this.stopRelayLoop();
+    this.relayChannelId = null;
     this.stopUdpDiscoveryResponder();
     this.stopBluetoothBridge();
     this.usbBridgeActive = false;

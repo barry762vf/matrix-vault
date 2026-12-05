@@ -228,13 +228,25 @@ fun MvMobileApp(
         val cur = manifest ?: return
         scope.launch {
             syncingNow = true
-            lastSyncBanner = if (!parsed.btMac.isNullOrBlank()) {
-                "Auto-connecting via USB / Wi-Fi / Bluetooth RFCOMM..."
-            } else {
-                "Auto-connecting via USB / Wi-Fi & ECDH P-256..."
+            lastSyncBanner = when {
+                !parsed.relayChannelId.isNullOrBlank() ->
+                    "Connecting via Local Wi-Fi / Encrypted Relay / Bluetooth..."
+                !parsed.btMac.isNullOrBlank() ->
+                    "Auto-connecting via USB / Wi-Fi / Bluetooth RFCOMM..."
+                else ->
+                    "Auto-connecting via USB / Wi-Fi & ECDH P-256..."
             }
             try {
-                val res = dropEngine.autoSyncWithPc(parsed.ips, parsed.port, pairingCode, cur, parsed.btMac, parsed.btChannel)
+                val res = dropEngine.autoSyncWithPc(
+                    candidateIps = parsed.ips,
+                    port = parsed.port,
+                    code = pairingCode,
+                    manifest = cur,
+                    btMac = parsed.btMac,
+                    btChannel = parsed.btChannel,
+                    relayChannelId = parsed.relayChannelId,
+                    relayUrl = parsed.relayUrl
+                )
                 val (merged, added) = mergeIncomingDrop(cur, res.receivedDrop)
                 persist(merged)
                 lastSyncBanner = "Synced via ${res.connectedVia} with ${res.peerDeviceName} · +$added received · ${res.sentCount} sent · Safety ${res.safetyCode}"
@@ -1672,11 +1684,11 @@ private fun MvDropWorkspaceMobile(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text("MV Drop QuickShare", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text("Bluetooth · Wi-Fi · USB · .mvdrop", color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            Text("Wi-Fi · Encrypted Relay · Bluetooth · USB", color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                     Text(
-                        "Scan your PC QR code once — MV Mobile automatically picks USB, Wi-Fi, or falls back to Native Bluetooth RFCOMM so sync works even without Wi-Fi!",
+                        "Scan your PC QR code once — MV Mobile tries local USB/Wi-Fi first, automatically uses the Zero-Knowledge Encrypted Relay through Kaspersky/Firewalls/4G, or falls back to Bluetooth!",
                         color = palette.muted,
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp

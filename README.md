@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.3.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-v1.3.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.3.1.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v1.3.1_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.3.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-v1.3.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.3.1.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v1.3.1_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,12 +34,12 @@
 
 ---
 
-## Direct Downloads (v1.3.0)
+## Direct Downloads (v1.3.1)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `MV-Setup-1.3.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.3.0.exe) | Smart Delta Updater (`~2.3 MB` in-app patch / HTTP Range blockmap) · Bluetooth Bridge + LAN Radar (`:45822`) |
-| **Android (8.0+)** | `MV-Mobile-1.3.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.3.0.apk) | Smart Delta Updater (`~2.7 MB` in-app patch) · Hardware **Fingerprint Unlock** · **Rust** Core (`libmv_core.so`) |
+| **Windows 10 / 11 (x64)** | `MV-Setup-1.3.1.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.3.1.exe) | Zero-Knowledge Blind Relay (`MV-RELAY-1`, works through Kaspersky/Firewalls/4G) · Smart Delta Updater (`2.37 MB` from v1.3.0) |
+| **Android (8.0+)** | `MV-Mobile-1.3.1.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.3.1.apk) | 4-Layer QR Sync (Wi-Fi / Encrypted Relay / Bluetooth / USB) · Smart Delta Updater (`2.27 MB` from v1.3.0) · **Rust** Core |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally before installing |
 
 <details>
@@ -47,8 +47,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-1.3.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-1.3.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-1.3.1.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.3.1.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>
@@ -81,8 +81,12 @@ Most privacy apps force you to choose between a **password manager**, an **encry
 - **Per-Folder PIN Lock:** Right-click any folder to seal it with a secondary PIN that automatically re-locks whenever MV locks.
 - **Safe Move from PC + Return-to-PC:** Import or safely move files/folders from disk with SHA-256 verification before removing originals (OS/system directories are strictly blocked), complete with an encrypted Transaction Log and 1-click **Return to PC**.
 
-### 2. MV Drop — Private PC ↔ Phone QuickShare (Zero Cloud)
-Transfer files, folders, photos, passwords, contacts, and notes directly between **MV Desktop** and **MV Mobile** over **Native Windows ↔ Android Bluetooth RFCOMM** (works with ZERO Wi-Fi!), **Wi-Fi / Hotspot LAN Discovery (`:45822`)**, **USB Cable Direct (`adb reverse`)**, or **Air-Gapped `.mvdrop` Transfer Files**:
+### 2. MV Drop — 4-Layer Zero-Knowledge PC ↔ Phone QR Sync
+Transfer files, folders, photos, passwords, contacts, and notes between **MV Desktop** and **MV Mobile** with **1-Scan QR Bidirectional Auto-Sync** across an automatic 4-layer waterfall:
+1. **Local USB Direct (`127.0.0.1:45821`) & Wi-Fi / Hotspot LAN** (`0–1.3s` first-responder probe, zero internet).
+2. **Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1` over HTTPS 443):** Automatically kicks in whenever third-party firewalls (Kaspersky, Bitdefender, Windows Firewall), mesh Wi-Fi AP isolation, or 4G/5G mobile data block inbound LAN ports. Uses a stateless RAM-only pipe (`https://ppng.io`, toggleable ON/OFF) carrying **strictly end-to-end encrypted AES-256-GCM envelopes** authenticated by ephemeral **ECDH P-256 + Private Pairing Code + mutual HMAC-SHA256** — the relay NEVER sees your Private Code, session keys, or plaintext vault data.
+3. **Native Windows ↔ Android Bluetooth RFCOMM** (`mv-bt-bridge.exe` with incoming connections enabled).
+4. **Air-Gapped `.mvdrop` Transfer Files** (PBKDF2 + AES-256-GCM).
 
 ```mermaid
 sequenceDiagram

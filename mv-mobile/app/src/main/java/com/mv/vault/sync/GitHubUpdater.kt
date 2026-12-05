@@ -33,7 +33,7 @@ data class MobileUpdateInfo(
  */
 object GitHubUpdater {
     const val REPO = "barry762vf/matrix-vault"
-    const val CURRENT_VERSION = "1.3.0"
+    const val CURRENT_VERSION = "1.3.1"
 
     suspend fun checkLatestRelease(context: Context): MobileUpdateInfo = withContext(Dispatchers.IO) {
         val installedSha = try {

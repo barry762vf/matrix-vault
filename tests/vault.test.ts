@@ -21,7 +21,9 @@ import { migrateManifest } from '../src/shared/schema/migrations';
 import { compareSemver, parseSha256Sums } from '../src/shared/updater';
 import { applyBinaryPatch, createBinaryPatch, sha256File } from '../src/shared/binaryDelta';
 import { encryptBufferToBlobFile, decryptBlobRange } from '../src/main/crypto/vaultCrypto';
+import http from 'node:http';
 import crypto from 'node:crypto';
+import { MvDropServer } from '../src/main/sync/mvDropServer';
 
 const tempDirs: string[] = [];
 
@@ -436,5 +438,221 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
     const wrongBase = path.join(dir, 'wrong.bin');
     await fs.writeFile(wrongBase, crypto.randomBytes(1024));
     await expect(applyBinaryPatch(wrongBase, patch, outPath, expectedSha)).rejects.toThrow();
+  });
+
+  it('syncs bidirectionally over MV-RELAY-1 Blind Relay with zero plaintext exposure and rejects wrong Private Codes', async () => {
+    // 1. Minimal in-memory Piping Server (matches GET + POST by path in RAM, captures wire traffic)
+    type PendingPipe = {
+      getRes?: http.ServerResponse;
+      postBody?: Buffer;
+      postRes?: http.ServerResponse;
+    };
+    const pipes = new Map<string, PendingPipe>();
+    const capturedWirePayloads: string[] = [];
+
+    const relayServer = http.createServer((req, res) => {
+      const key = req.url || '/';
+      let entry = pipes.get(key);
+      if (!entry) {
+        entry = {};
+        pipes.set(key, entry);
+      }
+
+      if (req.method === 'GET') {
+        if (entry.postBody && entry.postRes) {
+          const body = entry.postBody;
+          const postRes = entry.postRes;
+          pipes.delete(key);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(body);
+          postRes.writeHead(200, { 'Content-Type': 'text/plain' });
+          postRes.end('OK');
+        } else {
+          entry.getRes = res;
+          req.on('close', () => {
+            if (pipes.get(key)?.getRes === res) pipes.delete(key);
+          });
+        }
+        return;
+      }
+
+      if (req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks);
+          capturedWirePayloads.push(body.toString('utf8'));
+          if (entry!.getRes) {
+            const getRes = entry!.getRes;
+            pipes.delete(key);
+            getRes.writeHead(200, { 'Content-Type': 'application/json' });
+            getRes.end(body);
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('OK');
+          } else {
+            entry!.postBody = body;
+            entry!.postRes = res;
+          }
+        });
+        return;
+      }
+
+      res.statusCode = 405;
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => relayServer.listen(0, '127.0.0.1', () => resolve()));
+    const relayPort = (relayServer.address() as { port: number }).port;
+    const relayUrl = `http://127.0.0.1:${relayPort}`;
+
+    const root = await makeTempDir();
+    const vaultDir = path.join(root, 'relay.mvault');
+    const manager = new VaultManager(path.join(root, 'idx.json'), 16384);
+    await manager.createVault(vaultDir, 'RELAY TEST', 'RelayMaster!2026');
+
+    const manifest = manager.getManifest();
+    manifest.items.push({
+      id: 'itm-pc-secret-1',
+      kind: 'note',
+      folderId: null,
+      title: 'PC_TopSecret_Plan',
+      tags: ['pc'],
+      favorite: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      note: { format: 'markdown', content: 'PC_Classified_Payload_777' },
+    });
+    await manager.saveManifest(manifest);
+
+    const dropServer = new MvDropServer(manager, () => {});
+    try {
+      const session = await dropServer.startSession({
+        includeCodeInQr: true,
+        relayEnabled: true,
+        relayUrl,
+      });
+
+      const qr = JSON.parse(session.qrPayload) as { r?: string; ru?: string; c?: string };
+      expect(qr.r).toMatch(/^[a-f0-9]{32}$/);
+      expect(qr.ru).toBe(relayUrl);
+      expect(qr.c).toBe(session.pairingCode);
+
+      const ch = qr.r!;
+
+      // A. Wrong Private Code must be rejected cleanly at Step 3, keeping relay loop alive
+      const badReqId = crypto.randomBytes(8).toString('hex');
+      await fetch(`${relayUrl}/mv1-${ch}-knock`, {
+        method: 'POST',
+        body: JSON.stringify({ reqId: badReqId }),
+      });
+      const badHello = (await (await fetch(`${relayUrl}/mv1-${ch}-s1-hello-${badReqId}`)).json()) as {
+        sessionId: string;
+        hostPubSpkiBase64: string;
+        sessionSaltBase64: string;
+      };
+      const badKp = generateEphemeralEcdhKeyPair();
+      const badKey = deriveDropSessionKey(
+        badKp.privateKey,
+        badHello.hostPubSpkiBase64,
+        'WRONG-CODE',
+        badHello.sessionSaltBase64
+      );
+      await fetch(`${relayUrl}/mv1-${ch}-s2-pair-${badReqId}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          clientPubSpkiBase64: badKp.publicKeySpkiBase64,
+          clientProofBase64: computePairProof(badKey, badHello.sessionId, 'client'),
+          clientDeviceName: 'AttackerPhone',
+        }),
+      });
+      const badAck = (await (await fetch(`${relayUrl}/mv1-${ch}-s3-ack-${badReqId}`)).json()) as {
+        ok: boolean;
+        error?: string;
+      };
+      expect(badAck.ok).toBe(false);
+      expect(badAck.error).toContain('Invalid Private Pairing Code');
+
+      // B. Valid Phone Bidirectional Sync over Blind Relay (Steps 0 -> 5)
+      const reqId = crypto.randomBytes(8).toString('hex');
+      await fetch(`${relayUrl}/mv1-${ch}-knock`, {
+        method: 'POST',
+        body: JSON.stringify({ reqId }),
+      });
+      const hello = (await (await fetch(`${relayUrl}/mv1-${ch}-s1-hello-${reqId}`)).json()) as {
+        sessionId: string;
+        hostPubSpkiBase64: string;
+        sessionSaltBase64: string;
+      };
+      const phoneKp = generateEphemeralEcdhKeyPair();
+      const phoneKey = deriveDropSessionKey(
+        phoneKp.privateKey,
+        hello.hostPubSpkiBase64,
+        session.pairingCode,
+        hello.sessionSaltBase64
+      );
+      await fetch(`${relayUrl}/mv1-${ch}-s2-pair-${reqId}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          clientPubSpkiBase64: phoneKp.publicKeySpkiBase64,
+          clientProofBase64: computePairProof(phoneKey, hello.sessionId, 'client'),
+          clientDeviceName: 'HONOR Magic V3',
+        }),
+      });
+      const ack = (await (await fetch(`${relayUrl}/mv1-${ch}-s3-ack-${reqId}`)).json()) as {
+        ok: boolean;
+        hostProofBase64: string;
+      };
+      expect(ack.ok).toBe(true);
+      expect(verifyPairProof(phoneKey, hello.sessionId, 'host', ack.hostProofBase64)).toBe(true);
+
+      const phoneEnvelope = encryptDropBundle(phoneKey, hello.sessionId, {
+        protocol: 'MV-DROP-1',
+        senderDeviceName: 'HONOR Magic V3',
+        sentAt: new Date().toISOString(),
+        folders: [],
+        items: [
+          {
+            id: 'itm-phone-secret-1',
+            kind: 'password',
+            folderId: null,
+            title: 'Phone_Bank_Vault_2026',
+            tags: ['mobile'],
+            favorite: true,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            password: {
+              service: 'Bank',
+              username: 'alice',
+              password: 'PhoneSuperSecret#99',
+              recoveryCodes: [],
+              customFields: [],
+            },
+          },
+        ],
+        blobs: {},
+      });
+      await fetch(`${relayUrl}/mv1-${ch}-s4-req-${reqId}`, {
+        method: 'POST',
+        body: JSON.stringify(phoneEnvelope),
+      });
+
+      const pcReplyEnvelope = await (await fetch(`${relayUrl}/mv1-${ch}-s5-res-${reqId}`)).json();
+      const pcReply = decryptDropBundle(phoneKey, pcReplyEnvelope);
+
+      // Verify true bidirectional sync!
+      expect(pcReply.items.some((i) => i.title === 'PC_TopSecret_Plan')).toBe(true);
+      expect(manager.getManifest().items.some((i) => i.title === 'Phone_Bank_Vault_2026')).toBe(true);
+
+      // Zero-Knowledge Proof: Relay saw ZERO plaintext vault secrets or Private Pairing Code!
+      const allWireText = capturedWirePayloads.join('\n');
+      expect(allWireText).not.toContain('PC_TopSecret_Plan');
+      expect(allWireText).not.toContain('PC_Classified_Payload_777');
+      expect(allWireText).not.toContain('Phone_Bank_Vault_2026');
+      expect(allWireText).not.toContain('PhoneSuperSecret#99');
+      expect(allWireText).not.toContain(session.pairingCode);
+    } finally {
+      dropServer.stopSession();
+      relayServer.close();
+    }
   });
 });

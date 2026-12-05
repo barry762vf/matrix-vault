@@ -26,8 +26,9 @@ mod win_bt {
 
     use windows_sys::core::GUID;
     use windows_sys::Win32::Devices::Bluetooth::{
-        BluetoothFindFirstRadio, BluetoothFindRadioClose, BluetoothGetRadioInfo,
-        BLUETOOTH_FIND_RADIO_PARAMS, BLUETOOTH_RADIO_INFO, BTHPROTO_RFCOMM, SOCKADDR_BTH,
+        BluetoothEnableIncomingConnections, BluetoothFindFirstRadio, BluetoothFindRadioClose,
+        BluetoothGetRadioInfo, BLUETOOTH_FIND_RADIO_PARAMS, BLUETOOTH_RADIO_INFO,
+        BTHPROTO_RFCOMM, SOCKADDR_BTH,
     };
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Networking::WinSock::{
@@ -68,6 +69,8 @@ mod win_bt {
             let mut info: BLUETOOTH_RADIO_INFO = zeroed();
             info.dwSize = size_of::<BLUETOOTH_RADIO_INFO>() as u32;
             let res = BluetoothGetRadioInfo(h_radio, &mut info);
+            // Ensure Windows Bluetooth radio accepts incoming Android RFCOMM connections
+            let _ = BluetoothEnableIncomingConnections(h_radio, 1);
             CloseHandle(h_radio);
             BluetoothFindRadioClose(h_find);
             if res != 0 {

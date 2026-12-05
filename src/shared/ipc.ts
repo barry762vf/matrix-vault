@@ -78,11 +78,15 @@ export interface MvElectronApi {
   mvDropStartSession(options?: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
+    relayEnabled?: boolean;
+    relayUrl?: string;
   }): Promise<MvDropSessionInfo>;
   mvDropSetOptions(options: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
     preferredIp?: string;
+    relayEnabled?: boolean;
+    relayUrl?: string;
   }): Promise<MvDropSessionInfo | null>;
   mvDropEnsureFirewall(): Promise<{ ok: boolean; message: string }>;
   mvDropStartUsbBridge(): Promise<{ ok: boolean; message: string }>;

@@ -2,9 +2,10 @@
 <network-security-config>
     <!-- Local LAN / USB loopback MV Drop tunnels carry AES-256-GCM encrypted envelopes -->
     <base-config cleartextTrafficPermitted="true" />
-    <!-- All remote GitHub updater requests are strictly HTTPS-only -->
+    <!-- All remote GitHub updater & zero-knowledge blind relay requests are strictly HTTPS-only -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">github.com</domain>
         <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">ppng.io</domain>
     </domain-config>
 </network-security-config>

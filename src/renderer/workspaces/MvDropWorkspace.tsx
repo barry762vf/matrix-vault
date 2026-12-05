@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   Folder as FolderIcon,
+  Globe,
   KeyRound,
   Lock,
   Power,
@@ -123,6 +124,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
       const info = await window.mvApi.mvDropStartSession({
         includeCodeInQr: sessionInfo?.includeCodeInQr ?? true,
         autoApproveSync: true,
+        relayEnabled: sessionInfo?.relayEnabled ?? true,
       });
       setSessionInfo(info);
       retroSfx.success();
@@ -149,6 +151,21 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
       includeCodeInQr: !sessionInfo.includeCodeInQr,
     });
     if (updated) setSessionInfo(updated);
+  };
+
+  const handleToggleRelay = async () => {
+    if (!sessionInfo) return;
+    const updated = await window.mvApi.mvDropSetOptions({
+      relayEnabled: !sessionInfo.relayEnabled,
+    });
+    if (updated) {
+      setSessionInfo(updated);
+      onToast(
+        updated.relayEnabled
+          ? 'Zero-Knowledge Encrypted Blind Relay enabled (works through Firewalls & 4G/5G)'
+          : 'Blind Relay disabled — local LAN / USB / Bluetooth only'
+      );
+    }
   };
 
   const handleSelectIp = async (ip: string) => {
@@ -352,11 +369,13 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               </span>
             </div>
             <p className="text-xs text-[var(--mv-text-muted)] mt-1 max-w-2xl">
-              QuickShare-style multi-transport encrypted sync: works over{' '}
-              <strong className="text-sky-300">Native Bluetooth RFCOMM</strong> (no Wi-Fi needed),{' '}
-              <strong className="text-emerald-300">Wi-Fi / Hotspot</strong>,{' '}
-              <strong className="text-amber-300">USB Cable Direct</strong>, or air-gapped{' '}
-              <strong className="text-white">.mvdrop</strong> files — 100% offline.
+              QuickShare-style 4-layer zero-knowledge sync: tries{' '}
+              <strong className="text-emerald-300">Wi-Fi / USB LAN</strong> first, automatically
+              bridges through{' '}
+              <strong className="text-emerald-200">Encrypted Blind Relay (HTTPS 443)</strong> if
+              blocked by Kaspersky/Firewalls/4G, or falls back to{' '}
+              <strong className="text-sky-300">Native Bluetooth RFCOMM</strong> &amp; air-gapped{' '}
+              <strong className="text-white">.mvdrop</strong> files.
             </p>
           </div>
         </div>
@@ -464,17 +483,17 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                   and sync both devices in one tap.
                 </p>
                 <div className="flex flex-wrap justify-center gap-2 pt-2 text-[11px] text-[var(--mv-text-muted)]">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 inline-flex items-center gap-1.5">
+                    <Globe size={12} className="text-emerald-400" /> Zero-Knowledge Blind Relay (Bypass Firewalls &amp; 4G)
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
+                    <Wifi size={12} className="text-emerald-400" /> Wi-Fi / Hotspot LAN
+                  </span>
                   <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-400/30 text-sky-200 inline-flex items-center gap-1.5">
                     <Bluetooth size={12} className="text-sky-400" /> Native Bluetooth RFCOMM
                   </span>
                   <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Wifi size={12} className="text-emerald-400" /> Wi-Fi / Hotspot Auto-Discovery
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
                     <Usb size={12} className="text-amber-400" /> USB Direct Cable
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 inline-flex items-center gap-1.5">
-                    <Lock size={12} className="text-emerald-400" /> Encrypted .mvdrop File
                   </span>
                 </div>
               </div>
@@ -525,38 +544,88 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                         <span className="mv-switch-thumb" />
                       </button>
                     </label>
+                    <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[var(--mv-text-muted)] cursor-pointer border-t border-white/10">
+                      <span>Zero-Knowledge Blind Relay (works through Kaspersky / 4G)</span>
+                      <button
+                        type="button"
+                        className="mv-switch"
+                        data-checked={sessionInfo.relayEnabled}
+                        onClick={handleToggleRelay}
+                      >
+                        <span className="mv-switch-thumb" />
+                      </button>
+                    </label>
                   </div>
 
-                  {/* Active Transports Strip (Bluetooth + Wi-Fi + USB) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  {/* Active Transports Strip (Encrypted Blind Relay + Wi-Fi/USB + Bluetooth) */}
+                  <div className="space-y-2 text-[11px]">
                     <div
                       className={`px-3 py-2 rounded-xl border flex items-center gap-2 ${
-                        sessionInfo.btActive
-                          ? 'bg-sky-500/12 border-sky-400/40 text-sky-200'
-                          : 'bg-black/35 border-white/10 text-[var(--mv-text-muted)]'
+                        sessionInfo.relayEnabled && sessionInfo.relayActive && !sessionInfo.relayError
+                          ? 'bg-emerald-500/14 border-emerald-400/50 text-emerald-100'
+                          : sessionInfo.relayEnabled
+                            ? 'bg-amber-500/12 border-amber-400/40 text-amber-200'
+                            : 'bg-black/35 border-white/10 text-[var(--mv-text-muted)]'
                       }`}
                     >
-                      <Bluetooth size={14} className={sessionInfo.btActive ? 'text-sky-400 shrink-0' : 'opacity-60 shrink-0'} />
-                      <div className="min-w-0">
+                      <Globe
+                        size={14}
+                        className={
+                          sessionInfo.relayEnabled && sessionInfo.relayActive && !sessionInfo.relayError
+                            ? 'text-emerald-400 shrink-0'
+                            : sessionInfo.relayEnabled
+                              ? 'text-amber-400 shrink-0'
+                              : 'opacity-60 shrink-0'
+                        }
+                      />
+                      <div className="min-w-0 flex-1">
                         <div className="font-semibold text-white truncate">
-                          {sessionInfo.btActive ? 'Bluetooth RFCOMM: ON' : 'Bluetooth: Off'}
+                          {sessionInfo.relayEnabled
+                            ? sessionInfo.relayError
+                              ? 'Encrypted Blind Relay: Reconnecting...'
+                              : 'Encrypted Blind Relay: READY (Firewall & 4G Safe)'
+                            : 'Encrypted Blind Relay: Off (Local Only)'}
                         </div>
-                        <div className="font-mono text-[10px] opacity-80 truncate">
-                          {sessionInfo.btActive
-                            ? `${sessionInfo.btMac || 'Active'} · Ch ${sessionInfo.btChannel}`
-                            : sessionInfo.btError || 'Turn on Windows Bluetooth'}
+                        <div className="font-mono text-[10px] opacity-85 truncate">
+                          {sessionInfo.relayEnabled
+                            ? sessionInfo.relayError
+                              ? sessionInfo.relayError
+                              : `HTTPS 443 Zero-Storage Pipe (${sessionInfo.relayUrl.replace(/^https?:\/\//, '')}) · E2EE Only`
+                            : 'Toggle ON above to sync through Kaspersky Firewall or different networks'}
                         </div>
                       </div>
                     </div>
 
-                    <div className="px-3 py-2 rounded-xl border bg-emerald-500/10 border-emerald-400/35 text-emerald-200 flex items-center gap-2">
-                      <Wifi size={14} className="text-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-semibold text-white truncate">
-                          Wi-Fi + Discovery + {sessionInfo.usbBridgeActive ? 'USB ON' : 'USB Ready'}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div
+                        className={`px-3 py-2 rounded-xl border flex items-center gap-2 ${
+                          sessionInfo.btActive
+                            ? 'bg-sky-500/12 border-sky-400/40 text-sky-200'
+                            : 'bg-black/35 border-white/10 text-[var(--mv-text-muted)]'
+                        }`}
+                      >
+                        <Bluetooth size={14} className={sessionInfo.btActive ? 'text-sky-400 shrink-0' : 'opacity-60 shrink-0'} />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate">
+                            {sessionInfo.btActive ? 'Bluetooth RFCOMM: ON' : 'Bluetooth: Off'}
+                          </div>
+                          <div className="font-mono text-[10px] opacity-80 truncate">
+                            {sessionInfo.btActive
+                              ? `${sessionInfo.btMac || 'Active'} · Ch ${sessionInfo.btChannel}`
+                              : sessionInfo.btError || 'Turn on Windows Bluetooth'}
+                          </div>
                         </div>
-                        <div className="font-mono text-[10px] opacity-80 truncate">
-                          {sessionInfo.hostIp}:{sessionInfo.port} · LAN Radar :45822
+                      </div>
+
+                      <div className="px-3 py-2 rounded-xl border bg-emerald-500/10 border-emerald-400/35 text-emerald-200 flex items-center gap-2">
+                        <Wifi size={14} className="text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate">
+                            Wi-Fi + Discovery + {sessionInfo.usbBridgeActive ? 'USB ON' : 'USB Ready'}
+                          </div>
+                          <div className="font-mono text-[10px] opacity-80 truncate">
+                            {sessionInfo.hostIp}:{sessionInfo.port} · LAN Radar :45822
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -618,9 +687,11 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     <div className="text-[11px] text-[var(--mv-text-muted)] flex items-center justify-between gap-2">
                       <span className="flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-[var(--mv-primary)] mv-pulse-dot" />
-                        Ready on Wi-Fi ({sessionInfo.hostIp}:{sessionInfo.port})
+                        {sessionInfo.relayEnabled
+                          ? 'Ready on Local Wi-Fi + Encrypted Blind Relay'
+                          : `Ready on Wi-Fi (${sessionInfo.hostIp}:${sessionInfo.port})`}
                       </span>
-                      <span className="opacity-75">Tip: click Allow Firewall if phone times out</span>
+                      <span className="opacity-75">Scan QR from MV Mobile</span>
                     </div>
                   )}
                 </div>
@@ -651,24 +722,24 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               <div className="flex-1 flex flex-col justify-between gap-3 py-2 text-xs text-[var(--mv-text-muted)]">
                 <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2">
                   <div className="font-semibold text-white flex items-center gap-1.5">
-                    <Radio size={14} className="text-[var(--mv-primary)]" /> 4 Ways to Connect (Zero Cloud)
+                    <Radio size={14} className="text-[var(--mv-primary)]" /> 4-Layer Zero-Knowledge Sync Waterfall
                   </div>
                   <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed">
                     <li>
-                      <strong className="text-sky-300">Bluetooth QuickShare (No Wi-Fi needed):</strong>{' '}
-                      Pair your phone in Windows Bluetooth once, then scan this QR or tap your PC name in MV Mobile!
+                      <strong className="text-emerald-300">Wi-Fi / USB LAN (0–1.3s):</strong>{' '}
+                      Tries instant direct local connection first with zero internet traffic.
                     </li>
                     <li>
-                      <strong className="text-emerald-300">Wi-Fi / Hotspot Auto-Sync:</strong>{' '}
-                      Same Wi-Fi/Hotspot + click <strong>Allow Firewall</strong> once, then scan QR or tap <strong>Scan Nearby PCs</strong> on Android!
+                      <strong className="text-emerald-200">Encrypted Blind Relay (Automatic):</strong>{' '}
+                      If Kaspersky, Windows Firewall, mesh Wi-Fi, or 4G blocks LAN, syncs over HTTPS 443 with end-to-end AES-256-GCM + ECDH P-256.
                     </li>
                     <li>
-                      <strong className="text-amber-300">USB Cable Direct (100+ MB/s):</strong>{' '}
-                      Plug USB cable + click <strong>USB Bridge</strong>, then tap Sync on phone.
+                      <strong className="text-sky-300">Bluetooth RFCOMM (Offline):</strong>{' '}
+                      Zero-internet direct Bluetooth fallback for paired Android phones.
                     </li>
                     <li>
-                      <strong className="text-white">Encrypted .mvdrop File:</strong>{' '}
-                      Export below &amp; share via Windows Quick Share or USB drive!
+                      <strong className="text-white">Air-Gapped .mvdrop File:</strong>{' '}
+                      Export below &amp; share via Windows Quick Share or USB drive.
                     </li>
                   </ol>
                 </div>

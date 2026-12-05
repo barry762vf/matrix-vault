@@ -559,14 +559,27 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'mv:dropStartSession',
-    (_evt, options?: { includeCodeInQr?: boolean; autoApproveSync?: boolean }) =>
-      mvDropServer.startSession(options)
+    (
+      _evt,
+      options?: {
+        includeCodeInQr?: boolean;
+        autoApproveSync?: boolean;
+        relayEnabled?: boolean;
+        relayUrl?: string;
+      }
+    ) => mvDropServer.startSession(options)
   );
   ipcMain.handle(
     'mv:dropSetOptions',
     (
       _evt,
-      options: { includeCodeInQr?: boolean; autoApproveSync?: boolean; preferredIp?: string }
+      options: {
+        includeCodeInQr?: boolean;
+        autoApproveSync?: boolean;
+        preferredIp?: string;
+        relayEnabled?: boolean;
+        relayUrl?: string;
+      }
     ) => mvDropServer.setQrOptions(options)
   );
   ipcMain.handle('mv:dropEnsureFirewall', () => mvDropServer.ensureWindowsFirewallRule());
