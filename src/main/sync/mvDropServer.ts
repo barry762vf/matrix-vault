@@ -368,49 +368,29 @@ export class MvDropServer {
   }
 
   /**
-   * Adds BOTH program-based and explicit TCP port inbound rules across private/public/domain profiles
-   * so Windows Defender Firewall never blocks Wi-Fi/Hotspot MV Drop connections.
+   * Opens the official Windows Defender Firewall settings panel (never spawns hidden PowerShell/netsh
+   * commands that trigger antivirus firewall-tampering heuristics!).
+   * Note: MV's Zero-Knowledge Encrypted Blind Relay works without changing any firewall rule.
    */
   public async ensureWindowsFirewallRule(): Promise<{ ok: boolean; message: string }> {
     if (process.platform !== 'win32') {
-      return { ok: true, message: 'No Windows Firewall rule needed on this OS.' };
+      return { ok: true, message: 'No Windows Firewall change needed on this OS.' };
     }
-    const exePath = process.execPath;
     const activePort = this.port || MV_DROP_DEFAULT_PORT;
-    const progRule = 'MV Matrix Vault (MV Drop App)';
-    const portRule = `MV Matrix Vault (MV Drop TCP ${activePort})`;
-    const udpRule = `MV Matrix Vault (MV Drop UDP ${MV_DROP_DISCOVERY_PORT})`;
     return new Promise((resolve) => {
-      const cmd = [
-        `netsh advfirewall firewall delete rule name="${progRule}" >nul 2>&1`,
-        `netsh advfirewall firewall delete rule name="${portRule}" >nul 2>&1`,
-        `netsh advfirewall firewall delete rule name="${udpRule}" >nul 2>&1`,
-        `netsh advfirewall firewall add rule name="${progRule}" dir=in action=allow program="${exePath}" enable=yes profile=private,public,domain`,
-        `netsh advfirewall firewall add rule name="${portRule}" dir=in action=allow protocol=TCP localport=${activePort} enable=yes profile=private,public,domain`,
-        `netsh advfirewall firewall add rule name="${udpRule}" dir=in action=allow protocol=UDP localport=${MV_DROP_DISCOVERY_PORT} enable=yes profile=private,public,domain`,
-      ].join(' & ');
-      execFile(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          `Start-Process cmd.exe -ArgumentList '/c ${cmd.replace(/'/g, "''")}' -Verb RunAs -Wait`,
-        ],
-        (err) => {
-          if (err) {
-            resolve({
-              ok: false,
-              message:
-                'Windows Firewall prompt was canceled. Tip: Bluetooth QuickShare & USB Bridge work WITHOUT Firewall!',
-            });
-          } else {
-            resolve({
-              ok: true,
-              message: `Windows Firewall enabled for MV Drop (App + TCP ${activePort} + UDP ${MV_DROP_DISCOVERY_PORT})!`,
-            });
-          }
+      execFile('control.exe', ['/name', 'Microsoft.WindowsFirewall'], (err) => {
+        if (err) {
+          resolve({
+            ok: false,
+            message: `Encrypted Blind Relay already works without Firewall changes! For direct local Wi-Fi, allow MV.exe (TCP ${activePort}) in Windows Security.`,
+          });
+        } else {
+          resolve({
+            ok: true,
+            message: `Opened Windows Firewall settings. Tip: MV's Encrypted Relay already syncs safely without opening any port (TCP ${activePort} is only needed for offline LAN-only mode).`,
+          });
         }
-      );
+      });
     });
   }
 

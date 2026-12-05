@@ -1,7 +1,17 @@
 {
   "name": "mv-vault",
   "version": "1.4.0",
-  "description": "MV — Zero-Knowledge Pixel-Art Matrix Encrypted Personal Vault & Physical Artifact Knowledge Archive",
+  "description": "MV — Zero-Knowledge Encrypted Personal Vault & Device Sync Suite",
+  "author": {
+    "name": "MV Open Source Contributors",
+    "url": "https://github.com/barry762vf/matrix-vault"
+  },
+  "homepage": "https://github.com/barry762vf/matrix-vault",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/barry762vf/matrix-vault.git"
+  },
+  "license": "GPL-3.0",
   "private": true,
   "main": "dist-electron/main.cjs",
   "scripts": {

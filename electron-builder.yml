@@ -1,5 +1,6 @@
 appId: com.mv.matrixvault
 productName: MV
+copyright: Copyright © 2026 MV Open Source Contributors (GPL-3.0)
 directories:
   output: release
   buildResources: build
@@ -14,13 +15,22 @@ extraResources:
     to: mv-bt-bridge.exe
 win:
   icon: build/icon.ico
+  publisherName: MV Open Source Contributors
+  legalTrademarks: MV — Matrix Vault (GPL-3.0 Open Source)
+  requestedExecutionLevel: asInvoker
+  signAndEditExecutable: true
   target:
     - target: nsis
       arch:
         - x64
-  artifactName: MV-Setup-${version}.exe
+    - target: zip
+      arch:
+        - x64
+  artifactName: MV-${target}-${version}.${ext}
 nsis:
+  artifactName: MV-Setup-${version}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
