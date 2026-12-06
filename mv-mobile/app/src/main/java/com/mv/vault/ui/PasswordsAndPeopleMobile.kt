@@ -94,9 +94,9 @@ fun PasswordsWorkspaceMobile(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Passwords", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 21.sp)
-                        Text("${items.size} saved login(s)", color = palette.muted, fontSize = 12.sp)
+                        Text("${items.size}", color = palette.muted, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -188,21 +188,13 @@ fun PasswordsWorkspaceMobile(
 
             if (filtered.isEmpty()) {
                 item {
-                    Surface(
-                        color = palette.panel.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.Key, contentDescription = null, tint = palette.amber, modifier = Modifier.size(36.dp))
-                            Text("No passwords found", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                            Text("Tap + Add above to save an encrypted login or 2FA key.", color = palette.muted, fontSize = 13.5.sp)
-                        }
+                        Text("No passwords yet", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text("Tap + Add to save a login.", color = palette.muted, fontSize = 13.sp)
                     }
                 }
             } else {
@@ -602,9 +594,9 @@ fun PeopleWorkspaceMobile(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("People", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 21.sp)
-                        Text("${items.size} encrypted contact(s)", color = palette.muted, fontSize = 12.sp)
+                        Text("${items.size}", color = palette.muted, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     }
                     Button(
                         onClick = { creatingNew = true },
@@ -646,21 +638,13 @@ fun PeopleWorkspaceMobile(
 
             if (filtered.isEmpty()) {
                 item {
-                    Surface(
-                        color = palette.panel.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.People, contentDescription = null, tint = palette.sky, modifier = Modifier.size(36.dp))
-                            Text("No contacts yet", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                            Text("Tap + Add above to store private contacts safely.", color = palette.muted, fontSize = 13.5.sp)
-                        }
+                        Text("No contacts yet", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text("Tap + Add to save a private contact.", color = palette.muted, fontSize = 13.sp)
                     }
                 }
             } else {

@@ -15,10 +15,11 @@ extraResources:
     to: mv-bt-bridge.exe
 win:
   icon: build/icon.ico
-  publisherName: MV Open Source Contributors
   legalTrademarks: MV — Matrix Vault (GPL-3.0 Open Source)
   requestedExecutionLevel: asInvoker
   signAndEditExecutable: true
+  signtoolOptions:
+    publisherName: MV Open Source Contributors
   target:
     - target: nsis
       arch:
@@ -26,7 +27,7 @@ win:
     - target: zip
       arch:
         - x64
-  artifactName: MV-${target}-${version}.${ext}
+  artifactName: MV-Portable-${version}-win-x64.${ext}
 nsis:
   artifactName: MV-Setup-${version}.${ext}
   oneClick: false

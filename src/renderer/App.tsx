@@ -1681,7 +1681,7 @@ export const App: React.FC = () => {
                     { id: 'people' as const, label: 'People', icon: <Users size={16} />, count: stats.people },
                     { id: 'notes' as const, label: 'Notes', icon: <StickyNote size={16} />, count: stats.notes },
                     { id: 'graph' as const, label: 'Intel Map', icon: <Network size={16} /> },
-                    { id: 'drop' as const, label: 'MV Drop', icon: <Radio size={16} /> },
+                    { id: 'drop' as const, label: 'Sync', icon: <Radio size={16} /> },
                   ].map((item) => {
                     const active = nav.type === item.id;
                     return (
@@ -2152,114 +2152,55 @@ export const App: React.FC = () => {
 
                   {/* MAIN EXPLORER CANVAS */}
                   <div className="flex-1 overflow-auto px-6 py-5 space-y-7">
-                    {/* FLAGSHIP OVERVIEW HERO + KPI TILES + RECENTLY OPENED */}
+                    {/* QUIET INLINE VAULT STRIP (Zero dashboard slop — folders & items own the viewport) */}
                     {nav.type === 'home' && !searchText.trim() && kindFilter === 'all' && (
-                      <section className="space-y-4">
-                        {/* Command Hero Banner */}
-                        <div className="relative mv-glass mv-matrix-rim p-5 flex flex-wrap items-center justify-between gap-4 overflow-hidden">
-                          <div className="flex items-center gap-4 min-w-0">
-                            <BrandLogo size={46} />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2.5 flex-wrap">
-                                <h1 className="mv-font-display text-lg font-bold text-white m-0 truncate">
-                                  {manifest!.name}
-                                </h1>
-                                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--mv-primary)] mv-pulse-dot" />
-                                  AES-256-GCM · Zero-Disk
+                      <section className="space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/[0.07]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            {[
+                              { label: 'Files', value: stats.files, onClick: () => setKindFilter('file') },
+                              { label: 'Passwords', value: stats.passwords, onClick: () => setNav({ type: 'passwords' }) },
+                              { label: 'People', value: stats.people, onClick: () => setNav({ type: 'people' }) },
+                              { label: 'Notes', value: stats.notes, onClick: () => setNav({ type: 'notes' }) },
+                            ].map((stat) => (
+                              <button
+                                key={stat.label}
+                                onClick={() => {
+                                  retroSfx.click();
+                                  stat.onClick();
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.07] hover:border-white/20 hover:bg-white/[0.06] transition-colors flex items-center gap-2"
+                              >
+                                <span className="font-mono font-semibold text-white tabular-nums">
+                                  {stat.value}
                                 </span>
-                              </div>
-                              <p className="text-xs text-[var(--mv-text-muted)] mt-0.5">
-                                {stats.files + stats.passwords + stats.people + stats.notes} encrypted
-                                records across {stats.folders} folders · Drop any file onto this window
-                              </p>
-                            </div>
+                                <span className="text-[var(--mv-text-muted)]">{stat.label}</span>
+                              </button>
+                            ))}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-2 shrink-0">
                             <button
-                              className="mv-btn mv-btn-primary py-2 px-3.5 text-xs"
-                              onClick={() => {
-                                retroSfx.click();
-                                setStudioModal({ mode: 'create', kind: 'password' });
-                              }}
-                            >
-                              <Plus size={14} /> New Entry
-                            </button>
-                            <button
-                              className="mv-btn py-2 px-3 text-xs"
+                              className="mv-btn py-1.5 px-3 text-xs"
                               onClick={() => {
                                 retroSfx.click();
                                 setIntakeTargetFolderId(null);
                                 setShowIntakeModal(true);
                               }}
                             >
-                              <ArrowDownToLine size={14} /> Import PC
+                              <ArrowDownToLine size={13} /> Import
                             </button>
                             <button
-                              className="mv-btn py-2 px-3 text-xs border-[var(--mv-primary)]/40 text-emerald-200 hover:text-white"
+                              className="mv-btn py-1.5 px-3 text-xs"
                               onClick={() => {
                                 retroSfx.click();
                                 setDropPreselect({ itemIds: [], folderIds: [] });
                                 setNav({ type: 'drop' });
                               }}
                             >
-                              <Radio size={14} className="text-[var(--mv-primary)]" /> MV Drop
+                              <Radio size={13} className="text-[var(--mv-primary)]" /> Sync
                             </button>
                           </div>
-                        </div>
-
-                        {/* 4-Tile KPI Strip */}
-                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                          {[
-                            {
-                              label: 'Encrypted Files',
-                              value: stats.files,
-                              icon: <FileText size={18} />,
-                              color: 'text-emerald-400 bg-emerald-500/12',
-                              onClick: () => setKindFilter('file'),
-                            },
-                            {
-                              label: 'Passwords & 2FA',
-                              value: stats.passwords,
-                              icon: <KeyRound size={18} />,
-                              color: 'text-amber-400 bg-amber-500/12',
-                              onClick: () => setNav({ type: 'passwords' }),
-                            },
-                            {
-                              label: 'People Dossiers',
-                              value: stats.people,
-                              icon: <Users size={18} />,
-                              color: 'text-sky-400 bg-sky-500/12',
-                              onClick: () => setNav({ type: 'people' }),
-                            },
-                            {
-                              label: 'Encrypted Notes',
-                              value: stats.notes,
-                              icon: <StickyNote size={18} />,
-                              color: 'text-teal-400 bg-teal-500/12',
-                              onClick: () => setNav({ type: 'notes' }),
-                            },
-                          ].map((tile) => (
-                            <button
-                              key={tile.label}
-                              onClick={() => {
-                                retroSfx.click();
-                                tile.onClick();
-                              }}
-                              className="mv-pixel-card p-4 text-left flex items-center justify-between gap-3"
-                            >
-                              <div>
-                                <div className="text-xs text-[var(--mv-text-muted)]">{tile.label}</div>
-                                <div className="mv-font-display text-2xl font-bold text-white mt-0.5">
-                                  {tile.value}
-                                </div>
-                              </div>
-                              <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${tile.color}`}>
-                                {tile.icon}
-                              </div>
-                            </button>
-                          ))}
                         </div>
 
                         {/* Recently Opened Quick-Resume Strip */}
@@ -2270,8 +2211,8 @@ export const App: React.FC = () => {
                             .slice(0, 5);
                           if (recentItems.length === 0) return null;
                           return (
-                            <div className="flex items-center gap-2 overflow-x-auto mv-no-scrollbar pt-0.5">
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)] shrink-0 mr-1">
+                            <div className="flex items-center gap-2 overflow-x-auto mv-no-scrollbar">
+                              <span className="text-[11px] font-medium text-[var(--mv-text-muted)] shrink-0 mr-0.5">
                                 Recent
                               </span>
                               {recentItems.map((ri) => {
@@ -2284,7 +2225,7 @@ export const App: React.FC = () => {
                                   <button
                                     key={ri.id}
                                     onClick={() => openItemById(ri.id)}
-                                    className="px-3 py-1.5 rounded-xl bg-black/35 border border-[var(--mv-border)] hover:border-[var(--mv-primary)]/60 flex items-center gap-2 text-xs text-white shrink-0 transition-colors"
+                                    className="px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07] hover:border-white/20 flex items-center gap-1.5 text-xs text-white shrink-0 transition-colors"
                                   >
                                     <span style={{ color: vis.color }}>{vis.icon}</span>
                                     <span className="max-w-[160px] truncate">{ri.title}</span>

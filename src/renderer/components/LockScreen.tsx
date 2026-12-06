@@ -145,24 +145,18 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         <WindowControls />
       </div>
 
-      {/* Centered Modern Matrix Glass Gateway */}
+      {/* Centered Obsidian Lock Gateway */}
       <div className="flex-1 flex items-center justify-center p-6 overflow-auto">
-        <div className="mv-glass w-full max-w-[440px] p-7 space-y-6 mv-fade-in">
+        <div className="relative mv-glass mv-matrix-rim w-full max-w-[420px] p-7 space-y-6 mv-fade-in">
           {/* Emblem & Title */}
-          <div className="flex flex-col items-center text-center space-y-3">
-            <div className="relative">
-              <div
-                className="absolute -inset-3 rounded-2xl blur-xl opacity-35 pointer-events-none"
-                style={{ background: theme.primary }}
-              />
-              <BrandLogo size={68} className="relative rounded-2xl" />
-            </div>
+          <div className="flex flex-col items-center text-center space-y-2.5">
+            <BrandLogo size={58} className="rounded-2xl border border-white/10" />
             <div>
-              <h1 className="mv-font-display text-2xl font-bold text-white m-0 tracking-tight">
+              <h1 className="mv-font-display text-xl font-bold text-white m-0 tracking-tight">
                 MV Vault
               </h1>
-              <p className="text-xs text-[var(--mv-text-muted)] mt-1 mb-0">
-                Offline encrypted space for your files, notes &amp; keys
+              <p className="text-xs text-[var(--mv-text-muted)] mt-0.5 mb-0">
+                Local encrypted vault
               </p>
             </div>
           </div>

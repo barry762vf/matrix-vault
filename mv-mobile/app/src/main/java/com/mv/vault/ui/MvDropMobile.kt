@@ -330,33 +330,20 @@ fun MvDropWorkspaceMobile(
             item {
                 Surface(
                     color = palette.panel.copy(alpha = 0.95f),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.5.dp, palette.primary.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = palette.primary, modifier = Modifier.size(28.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("Sync with PC or Phone", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text("Encrypted · Compressed · Smart Diff", color = palette.primary, fontSize = 12.sp)
-                            }
-                        }
-                        Text(
-                            "Scan the QR code on your PC or another phone. Only new or changed items are transferred.",
-                            color = palette.muted,
-                            fontSize = 13.5.sp,
-                            lineHeight = 19.sp
-                        )
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Sync with PC or Phone", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         Button(
                             enabled = !syncingNow,
                             onClick = onScanQr,
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                         ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (syncingNow) "Syncing..." else "Scan QR Code",
@@ -460,9 +447,8 @@ fun MvDropWorkspaceMobile(
                         }
 
                         if (session == null) {
-                            Icon(Icons.Default.QrCode2, contentDescription = null, tint = palette.primary, modifier = Modifier.size(56.dp))
                             Text(
-                                "Start sharing to display a one-time QR code. Another Android phone can scan it directly for Phone ↔ Phone sync, or your PC can paste the Sync Code.",
+                                "Display a one-time QR code so another phone or PC can sync with this vault.",
                                 color = palette.muted,
                                 fontSize = 13.sp,
                                 lineHeight = 19.sp
@@ -470,12 +456,12 @@ fun MvDropWorkspaceMobile(
                             Button(
                                 onClick = onStartPhoneHost,
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                                shape = RoundedCornerShape(11.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                             ) {
-                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(19.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Show My Sync QR", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Show Sync QR", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             }
                         } else {
                             if (hostQrBitmap != null) {

@@ -101,17 +101,18 @@ fun NotesWorkspaceMobile(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Encrypted Notes",
+                            "Notes",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
+                            fontSize = 21.sp
                         )
                         Text(
-                            "${items.size} note(s) · Zero-knowledge RAM editor",
+                            "${items.size}",
                             color = palette.muted,
-                            fontSize = 12.sp
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                     Button(
@@ -178,25 +179,13 @@ fun NotesWorkspaceMobile(
 
             if (filtered.isEmpty()) {
                 item {
-                    Surface(
-                        color = palette.panel.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.Description, contentDescription = null, tint = palette.primary, modifier = Modifier.size(36.dp))
-                            Text("No matching notes", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                            Text(
-                                "Tap + New Note above to write encrypted markdown notes or checklists.",
-                                color = palette.muted,
-                                fontSize = 13.5.sp
-                            )
-                        }
+                        Text("No notes yet", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text("Tap + New Note to start writing.", color = palette.muted, fontSize = 13.sp)
                     }
                 }
             } else {

@@ -466,65 +466,52 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
     transferState.phase === 'receiving';
 
   return (
-    <div className="flex-1 overflow-auto px-6 py-5 space-y-5 mv-fade-in">
-      {/* CLEAN FRIENDLY HERO */}
-      <section className="relative mv-glass mv-matrix-rim p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="relative w-12 h-12 rounded-2xl bg-[color-mix(in_srgb,var(--mv-primary)_16%,transparent)] border border-[var(--mv-primary)]/40 text-[var(--mv-primary)] flex items-center justify-center shrink-0">
-            {sessionInfo && (
-              <span className="absolute inset-0 rounded-2xl border border-[var(--mv-primary)]/60 mv-radar-ring pointer-events-none" />
-            )}
-            <QrCode size={24} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="mv-font-display text-xl font-bold text-white m-0">
-                Device Sync
-              </h1>
-              <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 inline-flex items-center gap-1">
-                <Lock size={10} /> End-to-End Encrypted · Compressed
-              </span>
-            </div>
-            <p className="text-xs text-[var(--mv-text-muted)] mt-1 max-w-2xl">
-              Sync vaults between <strong>PC ↔ Phone</strong> or <strong>PC ↔ PC</strong> in seconds. Only new or edited items are sent — compressed and encrypted before leaving your device.
-            </p>
-          </div>
+    <div className="flex-1 overflow-auto px-7 py-6 mv-fade-in">
+      <div className="max-w-4xl mx-auto space-y-6">
+      {/* CLEAN EDITORIAL HEADER (Zero box-in-box hero slop) */}
+      <header className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-white/[0.08]">
+        <div>
+          <h1 className="mv-font-display text-xl font-bold text-white m-0 tracking-tight">
+            Sync
+          </h1>
+          <p className="text-xs text-[var(--mv-text-muted)] mt-1 mb-0">
+            PC ↔ Phone and PC ↔ PC · End-to-end encrypted
+          </p>
         </div>
 
-        {/* Simple 3-Mode Switcher */}
-        <div className="flex rounded-xl border border-[var(--mv-border)] bg-black/40 p-1 shrink-0">
+        <div className="flex rounded-lg border border-white/[0.09] bg-black/40 p-0.5 shrink-0">
           <button
             onClick={() => setTab('host')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
               tab === 'host'
-                ? 'bg-[color-mix(in_srgb,var(--mv-primary)_22%,transparent)] text-white border border-[var(--mv-primary)]/45'
+                ? 'bg-white/[0.1] text-white'
                 : 'text-[var(--mv-text-muted)] hover:text-white'
             }`}
           >
-            <QrCode size={13} /> Show My QR {incoming.length > 0 ? `(${incoming.length})` : ''}
+            <QrCode size={13} /> Share QR {incoming.length > 0 ? `(${incoming.length})` : ''}
           </button>
           <button
             onClick={() => setTab('connect')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
               tab === 'connect'
-                ? 'bg-[color-mix(in_srgb,var(--mv-primary)_22%,transparent)] text-white border border-[var(--mv-primary)]/45'
+                ? 'bg-white/[0.1] text-white'
                 : 'text-[var(--mv-text-muted)] hover:text-white'
             }`}
           >
-            <Laptop size={13} /> Connect to PC / Phone
+            <Laptop size={13} /> Connect
           </button>
           <button
             onClick={() => setTab('send')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
               tab === 'send'
-                ? 'bg-[color-mix(in_srgb,var(--mv-primary)_22%,transparent)] text-white border border-[var(--mv-primary)]/45'
+                ? 'bg-white/[0.1] text-white'
                 : 'text-[var(--mv-text-muted)] hover:text-white'
             }`}
           >
             <Send size={13} /> Pick Items
           </button>
         </div>
-      </section>
+      </header>
 
       {/* LIVE ANIMATED TRANSFER BEAM BANNER (Shows when Giving / Getting / Done!) */}
       {(isTransferring || transferState.phase === 'done') && (
@@ -617,15 +604,29 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
 
       {/* TAB 1: SHOW MY QR (HOST FOR PHONE OR ANOTHER PC) */}
       {tab === 'host' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-8 relative mv-glass mv-matrix-rim p-6 space-y-5">
-            {/* Step 1: Choose Direction (Simple & Clear!) */}
+        <div className="space-y-5">
+          <div className="relative mv-glass mv-matrix-rim p-6 space-y-5">
+            {/* Direction & Primary Action */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-semibold text-white">What should this PC share?</div>
-                <div className="text-[11px] text-[var(--mv-text-muted)]">
-                  Choose whether this PC gives, receives, or syncs both ways
-                </div>
+              <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black/35 p-0.5">
+                {DIRECTION_OPTIONS.map((opt) => {
+                  const active = hostDirection === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleChangeHostDirection(opt.id)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                        active
+                          ? 'bg-[color-mix(in_srgb,var(--mv-primary)_18%,transparent)] text-white border border-[var(--mv-primary)]/40'
+                          : 'text-[var(--mv-text-muted)] hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <span className={active ? 'text-[var(--mv-primary)]' : ''}>{opt.icon}</span>
+                      <span>{opt.title}</span>
+                    </button>
+                  );
+                })}
               </div>
               {sessionInfo ? (
                 <div className="flex items-center gap-2">
@@ -635,7 +636,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     disabled={busy}
                     title="Generate a fresh QR code"
                   >
-                    <RefreshCw size={13} /> New Code
+                    <RefreshCw size={13} /> Rotate
                   </button>
                   <button
                     className="mv-btn mv-btn-danger py-1.5 px-3 text-xs"
@@ -646,7 +647,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                 </div>
               ) : (
                 <button
-                  className="mv-btn mv-btn-primary py-2 px-5 text-xs font-bold"
+                  className="mv-btn mv-btn-primary py-2 px-4 text-xs"
                   onClick={handleStartSession}
                   disabled={busy}
                 >
@@ -655,101 +656,65 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
               )}
             </div>
 
-            {/* 3-Way Direction Pills */}
-            <div className="grid grid-cols-3 gap-2.5">
-              {DIRECTION_OPTIONS.map((opt) => {
-                const active = hostDirection === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleChangeHostDirection(opt.id)}
-                    className={`p-3 rounded-xl border text-left transition-all flex items-center gap-2.5 ${
-                      active
-                        ? 'bg-[color-mix(in_srgb,var(--mv-primary)_16%,transparent)] border-[var(--mv-primary)] text-white shadow-[0_0_20px_rgba(16,232,122,0.12)]'
-                        : 'bg-black/30 border-[var(--mv-border)] text-[var(--mv-text-muted)] hover:text-white hover:border-white/20'
-                    }`}
-                  >
-                    <span className={active ? 'text-[var(--mv-primary)]' : ''}>{opt.icon}</span>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold truncate">{opt.title}</div>
-                      <div className="text-[10.5px] opacity-75 truncate">{opt.subtitle}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
             {!sessionInfo ? (
-              <div className="py-10 px-6 rounded-2xl border border-dashed border-[var(--mv-border)] bg-black/25 flex flex-col items-center text-center gap-3">
-                <div className="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-[var(--mv-primary)]">
-                  <QrCode size={28} />
-                </div>
-                <div className="mv-font-display text-base font-bold text-white">
-                  Ready When You Are
-                </div>
-                <p className="text-xs text-[var(--mv-text-muted)] max-w-md">
-                  Click <strong>Show Sync QR</strong> to generate a private one-time QR code. Scan it with your phone — or copy the Sync Code to pair with another PC.
+              <div className="py-10 flex flex-col items-center text-center gap-3">
+                <p className="text-xs text-[var(--mv-text-muted)] max-w-sm m-0 leading-relaxed">
+                  Generate a one-time QR code to scan with MV Mobile, or copy a Sync Code to pair with another PC.
                 </p>
                 <button
-                  className="mv-btn mv-btn-primary py-2.5 px-6 text-xs font-bold mt-1"
+                  className="mv-btn mv-btn-primary py-2.5 px-6 text-xs"
                   onClick={handleStartSession}
                   disabled={busy}
                 >
-                  <QrCode size={15} /> Show Sync QR
+                  <QrCode size={14} /> Show Sync QR
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
-                {/* Clean Glowing QR Card */}
-                <div className="md:col-span-5 relative flex flex-col items-center justify-center p-5 rounded-2xl bg-[#07110d] border border-[var(--mv-primary)]/50 shadow-[0_0_32px_rgba(16,232,122,0.14)]">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+                {/* Focal QR Surface */}
+                <div className="md:col-span-5 flex flex-col items-center justify-center p-5 rounded-xl bg-[#07110d] border border-[var(--mv-primary)]/40">
                   <img
                     src={sessionInfo.qrSvgDataUrl}
                     alt="MV Sync QR"
-                    className="w-48 h-48 rounded-xl"
+                    className="w-48 h-48 rounded-lg"
                   />
-                  <div className="mt-3 flex items-center gap-1.5 text-[11px] text-emerald-300 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 mv-pulse-dot" />
-                    Encrypted &amp; Ready to Scan
+                  <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[var(--mv-text-muted)]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mv-pulse-dot" />
+                    Ready to scan
                   </div>
                 </div>
 
-                {/* Friendly Controls & Copy Sync Code */}
-                <div className="md:col-span-7 space-y-3.5">
-                  <div className="p-4 rounded-2xl bg-black/45 border border-[var(--mv-primary)]/40 space-y-2.5">
+                {/* Pairing Code & Controls */}
+                <div className="md:col-span-7 space-y-4">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between text-[11px] text-[var(--mv-text-muted)]">
-                      <span className="uppercase tracking-wider font-semibold">
-                        One-Time Private Code
-                      </span>
+                      <span className="uppercase tracking-wider font-medium">Pairing Code</span>
                       <button
                         className="text-[var(--mv-primary)] hover:underline inline-flex items-center gap-1"
-                        onClick={() => onCopySecret(sessionInfo.pairingCode, 'Private Code')}
+                        onClick={() => onCopySecret(sessionInfo.pairingCode, 'Pairing Code')}
                       >
                         <Copy size={11} /> Copy
                       </button>
                     </div>
-                    <div className="font-mono text-3xl font-bold tracking-[0.22em] text-[var(--mv-primary-bright)] mv-glow-text select-all">
+                    <div className="font-mono text-3xl font-bold tracking-[0.2em] text-white tabular-nums select-all">
                       {sessionInfo.pairingCode}
                     </div>
-
-                    {/* 1-Click Copy Sync Code for PC <-> PC */}
                     <button
                       type="button"
-                      className="mv-btn w-full justify-center py-2 text-xs border-[var(--mv-primary)]/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-100"
+                      className="mv-btn w-full justify-center py-2 text-xs"
                       onClick={() => {
                         onCopySecret(sessionInfo.syncToken, 'Sync Code');
-                        onToast('Copied Sync Code — paste it on another PC or Phone!');
+                        onToast('Copied Sync Code — paste on another PC or Phone');
                       }}
                     >
                       <Link2 size={13} className="text-[var(--mv-primary)]" />
-                      Copy Sync Code (for PC ↔ PC)
+                      Copy Sync Code (PC ↔ PC)
                     </button>
                   </div>
 
-                  {/* Simple Human-Friendly Toggles */}
-                  <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2.5 text-xs">
-                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                      <span className="text-[var(--mv-text-muted)]">Ask me before saving incoming items</span>
+                  <div className="divide-y divide-white/[0.07] border-t border-white/[0.07] text-xs">
+                    <label className="flex items-center justify-between gap-2 py-2.5 cursor-pointer">
+                      <span className="text-[var(--mv-text-muted)]">Ask before saving incoming items</span>
                       <button
                         type="button"
                         className="mv-switch"
@@ -759,8 +724,8 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                         <span className="mv-switch-thumb" />
                       </button>
                     </label>
-                    <label className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 cursor-pointer">
-                      <span className="text-[var(--mv-text-muted)]">1-Scan Auto-Fill Code inside QR</span>
+                    <label className="flex items-center justify-between gap-2 pt-2.5 cursor-pointer">
+                      <span className="text-[var(--mv-text-muted)]">Embed pairing code inside QR</span>
                       <button
                         type="button"
                         className="mv-switch"
@@ -772,23 +737,15 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     </label>
                   </div>
 
-                  {/* Last Sync Result */}
                   {sessionInfo.lastSyncSummary && (
-                    <div className="p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/40 space-y-1 mv-sync-pop">
-                      <div className="flex items-center justify-between text-xs font-semibold text-emerald-200">
-                        <span className="flex items-center gap-1.5">
-                          <CheckCircle2 size={14} className="text-emerald-400" />
-                          Synced with {sessionInfo.lastSyncSummary.peerName}
-                        </span>
-                        <span className="font-mono text-[11px]">
-                          Safety {sessionInfo.lastSyncSummary.safetyCode}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[var(--mv-text-muted)]">
-                        ↑ Sent <strong>{sessionInfo.lastSyncSummary.sentItems}</strong> · ↓ Received{' '}
-                        <strong>{sessionInfo.lastSyncSummary.receivedItems}</strong>
-                        {sessionInfo.lastSyncSummary.via ? ` · via ${sessionInfo.lastSyncSummary.via}` : ''}
-                      </div>
+                    <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between text-xs">
+                      <span className="flex items-center gap-1.5 text-emerald-300 font-medium">
+                        <CheckCircle2 size={14} />
+                        {sessionInfo.lastSyncSummary.peerName}
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--mv-text-muted)] tabular-nums">
+                        ↑ {sessionInfo.lastSyncSummary.sentItems} · ↓ {sessionInfo.lastSyncSummary.receivedItems} · {sessionInfo.lastSyncSummary.safetyCode}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -931,15 +888,15 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* RIGHT: INCOMING APPROVALS OR QUICK GUIDE */}
-          <div className="lg:col-span-4 mv-glass p-5 flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-white">
-                {incoming.length > 0 ? `Waiting for Approval (${incoming.length})` : 'How It Works'}
-              </div>
-              {incoming.length > 0 && (
+          {/* INCOMING APPROVALS (Shown ONLY when items actually await approval — zero filler!) */}
+          {incoming.length > 0 && (
+            <div className="mv-glass p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-semibold text-white">
+                  Incoming Approval ({incoming.length})
+                </div>
                 <select
-                  className="mv-input py-1 px-2 text-xs max-w-[150px]"
+                  className="mv-input py-1 px-2 text-xs max-w-[160px]"
                   value={acceptFolderId}
                   onChange={(e) => setAcceptFolderId(e.target.value)}
                 >
@@ -950,81 +907,24 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                     </option>
                   ))}
                 </select>
-              )}
-            </div>
-
-            {incoming.length === 0 ? (
-              <div className="space-y-3 text-xs text-[var(--mv-text-muted)] leading-relaxed">
-                <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2">
-                  <div className="font-semibold text-white flex items-center gap-2">
-                    <Smartphone size={14} className="text-[var(--mv-primary)]" /> PC ↔ Phone
-                  </div>
-                  <p className="m-0 text-[11.5px]">
-                    Click <strong>Show Sync QR</strong> here, then open <strong>MV Mobile → Sync → Scan QR</strong>. That&apos;s it!
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2">
-                  <div className="font-semibold text-white flex items-center gap-2">
-                    <Laptop size={14} className="text-sky-400" /> PC ↔ PC
-                  </div>
-                  <p className="m-0 text-[11.5px]">
-                    Click <strong>Copy Sync Code</strong> on this PC, then open <strong>Connect to PC / Phone</strong> on the second PC and paste it.
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-emerald-500/8 border border-emerald-400/25 space-y-1.5">
-                  <div className="font-semibold text-emerald-200 flex items-center gap-1.5 text-[11.5px]">
-                    <ShieldCheck size={14} className="text-emerald-400" /> Smart &amp; Fast Sync
-                  </div>
-                  <p className="m-0 text-[11px]">
-                    Only missing or updated items are transferred — compressed and end-to-end encrypted automatically.
-                  </p>
-                </div>
               </div>
-            ) : (
-              <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {incoming.map((offer) => (
                   <div
                     key={offer.offerId}
-                    className="p-4 rounded-xl bg-black/45 border border-[var(--mv-primary)]/45 space-y-3 mv-sync-pop"
+                    className="p-4 rounded-xl bg-black/40 border border-[var(--mv-primary)]/40 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="text-sm font-semibold text-white">
                           From {offer.senderDeviceName}
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--mv-primary)]">
-                          Safety {offer.safetyCode} · {formatBytes(offer.totalBytes)}
+                        <div className="text-[11px] font-mono text-[var(--mv-text-muted)]">
+                          {offer.itemCount} items · {formatBytes(offer.totalBytes)} · Safety {offer.safetyCode}
                         </div>
                       </div>
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-white">
-                        {offer.itemCount} items
-                      </span>
                     </div>
-
-                    <div className="flex flex-wrap gap-1.5 text-[11px] text-[var(--mv-text-muted)]">
-                      {offer.summary.files > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-white/5">{offer.summary.files} files</span>
-                      )}
-                      {offer.summary.passwords > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">
-                          {offer.summary.passwords} passwords
-                        </span>
-                      )}
-                      {offer.summary.people > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
-                          {offer.summary.people} people
-                        </span>
-                      )}
-                      {offer.summary.notes > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                          {offer.summary.notes} notes
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex items-center gap-2">
                       <button
                         className="mv-btn mv-btn-primary flex-1 py-1.5 text-xs"
                         disabled={busy}
@@ -1043,8 +943,8 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1258,6 +1158,7 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };

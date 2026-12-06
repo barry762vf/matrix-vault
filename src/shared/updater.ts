@@ -1,5 +1,5 @@
 export const MV_GITHUB_REPO = 'barry762vf/matrix-vault';
-export const MV_CURRENT_VERSION = '1.4.0';
+export const MV_CURRENT_VERSION = '1.4.1';
 
 export type PcDeltaMode = 'in-place-delta' | 'blockmap-delta' | 'full';
 

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -1297,19 +1298,18 @@ private fun LockOrSetupScreen(
                 Image(
                     painter = painterResource(R.drawable.mv_logo),
                     contentDescription = "MV",
-                    modifier = Modifier.size(76.dp).clip(RoundedCornerShape(18.dp))
+                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(16.dp))
                 )
                 Text(
-                    if (vaultExists) "Unlock MV Vault" else "Create Encrypted Vault",
+                    if (vaultExists) "MV Vault" else "Create Vault",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 21.sp
                 )
                 Text(
-                    MvVaultCrypto.engineLabel(),
-                    color = palette.primary,
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace
+                    if (vaultExists) "Local encrypted vault" else "Set your master password",
+                    color = palette.muted,
+                    fontSize = 13.sp
                 )
 
                 if (lockoutSec > 0) {
@@ -1471,75 +1471,62 @@ private fun OverviewWorkspaceMobile(
             )
         }
 
-        // Flagship Command Hero
+        // Quiet Inline Quick Actions & Summary (Zero Command-Desk dashboard slop!)
         if (activeFolderId == null && search.isBlank()) {
             item {
-                Surface(
-                    color = palette.panel.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Command Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                            Text(MvVaultCrypto.engineLabel(), color = palette.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onScanQr,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sync", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item {
-                                FilterChip(
-                                    selected = starredOnly,
-                                    onClick = onToggleStarredFilter,
-                                    label = { Text("Starred", fontSize = 13.sp, maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = onOpenIntelMap,
-                                    label = { Text("Intel Map", fontSize = 13.sp, maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = onOpenDrop,
-                                    label = { Text("QuickShare", fontSize = 13.sp, maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                )
-                            }
+                        OutlinedButton(
+                            onClick = onImportFile,
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null, tint = palette.primary, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import", fontSize = 14.sp, color = Color.White, maxLines = 1)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = onScanQr,
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sync PC", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = onImportFile,
-                                border = BorderStroke(1.dp, palette.border),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.UploadFile, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Import", fontSize = 14.sp, color = Color.White, maxLines = 1, softWrap = false)
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            KpiBox("Files", manifest.items.count { it.kind == "file" }, palette.primary, palette, Modifier.weight(1f))
-                            KpiBox("Logins", manifest.items.count { it.kind == "password" }, palette.amber, palette, Modifier.weight(1f))
-                            KpiBox("People", manifest.items.count { it.kind == "person" }, palette.sky, palette, Modifier.weight(1f))
-                            KpiBox("Notes", manifest.items.count { it.kind == "note" }, palette.accent, palette, Modifier.weight(1f))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val fileCount = manifest.items.count { it.kind == "file" }
+                        val pwdCount = manifest.items.count { it.kind == "password" }
+                        val noteCount = manifest.items.count { it.kind == "note" }
+                        Text(
+                            "$fileCount files · $pwdCount logins · $noteCount notes",
+                            color = palette.muted,
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = starredOnly,
+                                onClick = onToggleStarredFilter,
+                                label = { Text("Starred", fontSize = 12.sp) },
+                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = onOpenIntelMap,
+                                label = { Text("Map", fontSize = 12.sp) },
+                                leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            )
                         }
                     }
                 }
@@ -1691,12 +1678,14 @@ private fun UniformVaultCard(
     val filePayload = item.file
     val isPhoto = item.kind == "file" && filePayload?.mimeType?.startsWith("image/") == true
     val thumb = remember(item.id, isPhoto) {
-        if (!isPhoto || filePayload == null) null
-        else try {
-            val raw = repo.readBlob(filePayload.blobId)
-            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-            BitmapFactory.decodeByteArray(raw, 0, raw.size, opts).also { raw.fill(0) }
-        } catch (_: Exception) { null }
+        if (!isPhoto) null
+        else filePayload?.let { fp ->
+            try {
+                val raw = repo.readBlob(fp.blobId)
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, opts).also { raw.fill(0) }
+            } catch (_: Exception) { null }
+        }
     }
 
     val (icon, tint) = when (item.kind) {
@@ -1774,7 +1763,7 @@ private fun UniformVaultCard(
                         )
                         DropdownMenuItem(
                             text = { Text("Move to Folder") },
-                            leadingIcon = { Icon(Icons.Default.DriveFileMove, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
                             onClick = { menuOpen = false; onMove() }
                         )
                         DropdownMenuItem(
@@ -1790,22 +1779,6 @@ private fun UniformVaultCard(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun KpiBox(label: String, value: Int, color: Color, palette: MvPalette, modifier: Modifier = Modifier) {
-    Surface(
-        color = palette.bg.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, palette.border),
-        modifier = modifier
-    ) {
-        Column(modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(value.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
-            Spacer(Modifier.height(2.dp))
-            Text(label, color = palette.muted, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
         }
     }
 }

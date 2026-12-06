@@ -94,36 +94,31 @@ html[data-readable-font='false'] .mv-readable {
   -webkit-app-region: no-drag;
 }
 
-/* Subtle Micro Dot-Matrix + Ambient Matrix Aurora Texture (+50% Matrix DNA, Apple Polish) */
+/* Quiet Obsidian Canvas with Restrained Matrix Grid (zero competing aurora blobs) */
 .mv-dot-bg {
   background-image:
     radial-gradient(
-      70% 50% at 50% -5%,
-      color-mix(in srgb, var(--mv-primary) 16%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(
-      45% 40% at 92% 95%,
-      color-mix(in srgb, var(--mv-accent) 10%, transparent) 0%,
+      60% 42% at 50% 0%,
+      color-mix(in srgb, var(--mv-primary) 8%, transparent) 0%,
       transparent 70%
     ),
-    radial-gradient(color-mix(in srgb, var(--mv-primary) 15%, transparent) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 22px 22px;
+    radial-gradient(color-mix(in srgb, var(--mv-primary) 9%, transparent) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
 }
 
 @layer components {
-/* Matrix Circuit Top Rim Glow on Glass Panels (never overrides position: absolute/fixed) */
+/* Subtle top hairline accent reserved strictly for focal surfaces */
 .mv-matrix-rim::before {
   content: '';
   position: absolute;
   top: 0;
-  left: 12%;
-  right: 12%;
+  left: 18%;
+  right: 18%;
   height: 1px;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    color-mix(in srgb, var(--mv-primary) 65%, transparent) 50%,
+    color-mix(in srgb, var(--mv-primary) 42%, transparent) 50%,
     transparent 100%
   );
   pointer-events: none;
@@ -161,76 +156,50 @@ html[data-readable-font='false'] .mv-readable {
   opacity: var(--mv-scanline-opacity);
 }
 
-/* AAA Modern Glass & Obsidian Surfaces */
+/* Disciplined Obsidian Surfaces — razor-sharp 1px hairlines, zero neon hover bounce */
 .mv-pixel-box,
 .mv-glass {
-  background: color-mix(in srgb, var(--mv-bg-panel) 90%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid color-mix(in srgb, var(--mv-border) 95%, rgba(255, 255, 255, 0.08));
+  background: color-mix(in srgb, var(--mv-bg-panel) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
 }
 
 .mv-pixel-card {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--mv-bg-elevated) 94%, rgba(255, 255, 255, 0.03)) 0%,
-    color-mix(in srgb, var(--mv-bg-panel) 96%, black) 100%
-  );
-  border: 1px solid color-mix(in srgb, var(--mv-border) 90%, rgba(255, 255, 255, 0.06));
-  border-radius: 12px;
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease,
-    box-shadow 160ms ease, background 160ms ease;
+  background: color-mix(in srgb, var(--mv-bg-elevated) 88%, var(--mv-bg-panel));
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 11px;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .mv-pixel-card:hover {
-  border-color: color-mix(in srgb, var(--mv-primary) 55%, var(--mv-border));
-  transform: translateY(-2px);
-  box-shadow:
-    0 10px 24px rgba(0, 0, 0, 0.42),
-    0 0 var(--mv-glow-px) color-mix(in srgb, var(--mv-primary) 18%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border-color: color-mix(in srgb, var(--mv-primary) 42%, rgba(255, 255, 255, 0.14));
+  background: color-mix(in srgb, var(--mv-bg-elevated) 96%, rgba(255, 255, 255, 0.03));
 }
 
-/* Tactile Layered Desktop Folder Tile */
 .mv-folder-tile {
   position: relative;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--mv-bg-elevated) 95%, rgba(255, 255, 255, 0.04)) 0%,
-    color-mix(in srgb, var(--mv-bg-panel) 95%, black) 100%
-  );
-  border: 1px solid color-mix(in srgb, var(--mv-border) 95%, rgba(255, 255, 255, 0.06));
-  border-radius: 12px;
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease,
-    box-shadow 160ms ease;
+  background: color-mix(in srgb, var(--mv-bg-elevated) 84%, var(--mv-bg-panel));
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 11px;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .mv-folder-tile:hover {
-  border-color: color-mix(in srgb, var(--mv-primary) 60%, var(--mv-border));
-  transform: translateY(-2px);
-  box-shadow:
-    0 10px 24px rgba(0, 0, 0, 0.4),
-    0 0 var(--mv-glow-px) color-mix(in srgb, var(--mv-primary) 20%, transparent);
+  border-color: color-mix(in srgb, var(--mv-primary) 45%, rgba(255, 255, 255, 0.14));
+  background: color-mix(in srgb, var(--mv-bg-elevated) 96%, rgba(255, 255, 255, 0.03));
 }
 
-/* Modern Sleek Buttons */
+/* Crisp Tactile Buttons — flat high-contrast precision instead of glossy gradients */
 .mv-btn {
   font-family: 'Inter', sans-serif;
   font-size: 12.5px;
   font-weight: 500;
   padding: 7px 13px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--mv-border) 95%, rgba(255, 255, 255, 0.07));
+  border: 1px solid rgba(255, 255, 255, 0.09);
   background: color-mix(in srgb, var(--mv-bg-elevated) 92%, black);
   color: var(--mv-text);
   cursor: pointer;
@@ -238,47 +207,36 @@ html[data-readable-font='false'] .mv-readable {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  transition: all 140ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease, transform 90ms ease;
   white-space: nowrap;
 }
 
 .mv-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--mv-primary) 55%, var(--mv-border));
-  background: color-mix(in srgb, var(--mv-primary) 10%, var(--mv-bg-elevated));
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
   color: #ffffff;
 }
 
 .mv-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.985);
 }
 
 .mv-btn:disabled {
-  opacity: 0.42;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
 .mv-btn-primary {
-  background: linear-gradient(
-    180deg,
-    var(--mv-primary) 0%,
-    color-mix(in srgb, var(--mv-primary) 78%, black) 100%
-  );
-  border-color: color-mix(in srgb, var(--mv-primary-bright) 50%, var(--mv-primary));
-  color: #04120a;
+  background: var(--mv-primary);
+  border-color: color-mix(in srgb, var(--mv-primary-bright) 35%, var(--mv-primary));
+  color: #031109;
   font-weight: 600;
-  box-shadow:
-    0 2px 10px color-mix(in srgb, var(--mv-primary) 30%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
 .mv-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(
-    180deg,
-    var(--mv-primary-bright) 0%,
-    var(--mv-primary) 100%
-  );
-  color: #031008;
-  box-shadow: 0 4px 18px color-mix(in srgb, var(--mv-primary) 42%, transparent);
+  background: var(--mv-primary-bright);
+  border-color: var(--mv-primary-bright);
+  color: #020c06;
 }
 
 .mv-btn-danger {
