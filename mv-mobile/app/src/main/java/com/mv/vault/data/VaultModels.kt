@@ -155,9 +155,44 @@ data class MvNotePayload(
     }
 }
 
+data class MvFinancePayload(
+    val entryType: String = "owed-to-me", // "owed-to-me" | "i-owe" | "cash" | "expense"
+    val counterparty: String = "",
+    val amount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val currency: String = "USD",
+    val settled: Boolean = false,
+    val dueDate: String = "",
+    val note: String = ""
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("entryType", entryType)
+        put("counterparty", counterparty)
+        put("amount", amount)
+        if (paidAmount > 0.0) put("paidAmount", paidAmount)
+        put("currency", currency)
+        put("settled", settled)
+        if (dueDate.isNotBlank()) put("dueDate", dueDate)
+        if (note.isNotBlank()) put("note", note)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MvFinancePayload = MvFinancePayload(
+            entryType = o.optString("entryType", "owed-to-me"),
+            counterparty = o.optString("counterparty"),
+            amount = o.optDouble("amount", 0.0),
+            paidAmount = o.optDouble("paidAmount", 0.0),
+            currency = o.optString("currency", "USD").ifBlank { "USD" },
+            settled = o.optBoolean("settled", false),
+            dueDate = o.optString("dueDate"),
+            note = o.optString("note")
+        )
+    }
+}
+
 data class MvItem(
     val id: String,
-    val kind: String, // "file" | "password" | "person" | "note" | "link"
+    val kind: String, // "file" | "password" | "person" | "note" | "link" | "finance"
     val folderId: String? = null,
     val title: String,
     val tags: List<String> = emptyList(),
@@ -169,7 +204,8 @@ data class MvItem(
     val file: MvFilePayload? = null,
     val password: MvPasswordPayload? = null,
     val person: MvPersonPayload? = null,
-    val note: MvNotePayload? = null
+    val note: MvNotePayload? = null,
+    val finance: MvFinancePayload? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -186,6 +222,7 @@ data class MvItem(
         if (password != null) put("password", password.toJson())
         if (person != null) put("person", person.toJson())
         if (note != null) put("note", note.toJson())
+        if (finance != null) put("finance", finance.toJson())
     }
 
     companion object {
@@ -208,7 +245,8 @@ data class MvItem(
                 file = o.optJSONObject("file")?.let { MvFilePayload.fromJson(it) },
                 password = o.optJSONObject("password")?.let { MvPasswordPayload.fromJson(it) },
                 person = o.optJSONObject("person")?.let { MvPersonPayload.fromJson(it) },
-                note = o.optJSONObject("note")?.let { MvNotePayload.fromJson(it) }
+                note = o.optJSONObject("note")?.let { MvNotePayload.fromJson(it) },
+                finance = o.optJSONObject("finance")?.let { MvFinancePayload.fromJson(it) }
             )
         }
     }

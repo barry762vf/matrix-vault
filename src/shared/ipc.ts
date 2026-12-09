@@ -71,6 +71,8 @@ export interface MvElectronApi {
   configureDuressPassword(masterPassword: string, duressPassword: string): Promise<void>;
   runIntegrityAudit(): Promise<IntegrityAuditReport>;
   getMemoryTelemetry(): Promise<ProcessMemoryTelemetry>;
+  trimMemory(): Promise<ProcessMemoryTelemetry>;
+  showUpdateNotification(args: { latestVersion: string; deltaSummary?: string }): Promise<{ shown: boolean }>;
   setScreenShield(enabled: boolean): Promise<boolean>;
   setSleepAutoLock(enabled: boolean): Promise<void>;
   hideToTray(): Promise<void>;
@@ -88,6 +90,7 @@ export interface MvElectronApi {
   onVaultLocked(callback: (reason: string) => void): () => void;
   onClipboardCleared(callback: () => void): () => void;
   onQuickSearch(callback: () => void): () => void;
+  onOpenUpdates(callback: () => void): () => void;
   mvDropStartSession(options?: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;

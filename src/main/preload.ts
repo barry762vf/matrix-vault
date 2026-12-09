@@ -35,6 +35,8 @@ const api: MvElectronApi = {
     ipcRenderer.invoke('mv:configureDuressPassword', { masterPassword, duressPassword }),
   runIntegrityAudit: () => ipcRenderer.invoke('mv:runIntegrityAudit'),
   getMemoryTelemetry: () => ipcRenderer.invoke('mv:getMemoryTelemetry'),
+  trimMemory: () => ipcRenderer.invoke('mv:trimMemory'),
+  showUpdateNotification: (args) => ipcRenderer.invoke('mv:showUpdateNotification', args),
   setScreenShield: (enabled) => ipcRenderer.invoke('mv:setScreenShield', enabled),
   setSleepAutoLock: (enabled) => ipcRenderer.invoke('mv:setSleepAutoLock', enabled),
   hideToTray: () => ipcRenderer.invoke('mv:hideToTray'),
@@ -68,6 +70,11 @@ const api: MvElectronApi = {
     const listener = () => callback();
     ipcRenderer.on('mv:open-quick-search', listener);
     return () => ipcRenderer.removeListener('mv:open-quick-search', listener);
+  },
+  onOpenUpdates: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('mv:open-updates', listener);
+    return () => ipcRenderer.removeListener('mv:open-updates', listener);
   },
   mvDropStartSession: (options) => ipcRenderer.invoke('mv:dropStartSession', options),
   mvDropSetOptions: (options) => ipcRenderer.invoke('mv:dropSetOptions', options),

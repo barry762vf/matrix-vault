@@ -2183,8 +2183,11 @@ export class MvDropServer {
     }
     this.keyPair = null;
     this.pairedPeer = null;
+    this.activeTrustedPeerId = null;
     this.stagedBundle = null;
     this.pendingOffers.clear();
+    this.peerInventoryMap.clear();
+    this.qrSvgDataUrl = '';
   }
 
   private async buildBundleFromVault(

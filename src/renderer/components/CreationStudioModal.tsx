@@ -72,6 +72,20 @@ interface CreationStudioModalProps {
   onClose: () => void;
 }
 
+const QUICK_APP_PRESETS: Array<{
+  name: string;
+  url: string;
+  category: PasswordCategory;
+}> = [
+  { name: 'Instagram', url: 'https://www.instagram.com/accounts/login/', category: 'social' },
+  { name: 'Facebook', url: 'https://www.facebook.com/login/', category: 'social' },
+  { name: 'Gmail', url: 'https://accounts.google.com/', category: 'email' },
+  { name: 'GitHub', url: 'https://github.com/login', category: 'dev' },
+  { name: 'Discord', url: 'https://discord.com/login', category: 'social' },
+  { name: 'X / Twitter', url: 'https://x.com/i/flow/login', category: 'social' },
+  { name: 'Steam', url: 'https://store.steampowered.com/login/', category: 'gaming' },
+];
+
 const PASSWORD_CATEGORIES: Array<{ id: PasswordCategory; label: string }> = [
   { id: 'email', label: 'Email' },
   { id: 'banking', label: 'Banking' },
@@ -336,9 +350,12 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
   onClose,
 }) => {
   const [kind, setKind] = useState<StudioCreationKind>(
-    existingItem && existingItem.kind !== 'file' ? existingItem.kind : initialKind
+    existingItem && existingItem.kind !== 'file' && existingItem.kind !== 'finance'
+      ? existingItem.kind
+      : initialKind
   );
   const [customTab, setCustomTab] = useState<'record' | 'template-builder'>('record');
+  const [showMoreOptions, setShowMoreOptions] = useState(mode === 'edit');
 
   const activeFolders = useMemo(() => folders.filter((f) => !f.deletedAt), [folders]);
 
@@ -1118,59 +1135,56 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
                       </label>
                     </div>
 
-                    {/* PASSWORD FORM */}
+                    {/* PASSWORD FORM — Fast 3-field core + Quick App Presets + Collapsible More Options */}
                     {kind === 'password' && (
                       <div className="space-y-4 border-t border-[var(--mv-border)] pt-4">
-                        <div className="flex flex-wrap gap-1.5">
-                          {PASSWORD_CATEGORIES.map((c) => (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => setPwdCategory(c.id)}
-                              className={`px-3 py-1 rounded-full text-xs border transition-colors ${
-                                pwdCategory === c.id
-                                  ? 'bg-[color-mix(in_srgb,var(--mv-primary)_16%,transparent)] border-[var(--mv-primary)] text-white'
-                                  : 'bg-black/30 border-[var(--mv-border)] text-[var(--mv-text-muted)] hover:text-white'
-                              }`}
-                            >
-                              {c.label}
-                            </button>
-                          ))}
-                        </div>
+                        {mode === 'create' && (
+                          <div className="space-y-1.5">
+                            <span className="text-[11px] text-[var(--mv-text-muted)]">
+                              Quick App Fill
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {QUICK_APP_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.name}
+                                  type="button"
+                                  onClick={() => {
+                                    retroSfx.click();
+                                    setTitle(preset.name);
+                                    setService(preset.name);
+                                    setUrl(preset.url);
+                                    setPwdCategory(preset.category);
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                                    service === preset.name
+                                      ? 'border-[var(--mv-primary)] bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] text-white'
+                                      : 'border-white/[0.08] bg-black/35 text-[var(--mv-text-muted)] hover:text-white'
+                                  }`}
+                                >
+                                  {preset.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <label className="space-y-1">
-                            <span className="text-[var(--mv-text-muted)]">Service / Site</span>
-                            <input
-                              className="mv-input w-full"
-                              value={service}
-                              onChange={(e) => setService(e.target.value)}
-                              placeholder="Apple ID, GitHub, Bank..."
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[var(--mv-text-muted)]">Username</span>
+                            <span className="text-[var(--mv-text-muted)]">Username or Email</span>
                             <input
                               className="mv-input w-full"
                               value={username}
                               onChange={(e) => setUsername(e.target.value)}
+                              placeholder="name@email.com or @handle"
                             />
                           </label>
                           <label className="space-y-1">
-                            <span className="text-[var(--mv-text-muted)]">Email</span>
-                            <input
-                              className="mv-input w-full"
-                              value={email}
-                              onChange={(e) => setEmail(e.target.value)}
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[var(--mv-text-muted)]">Website URL</span>
+                            <span className="text-[var(--mv-text-muted)]">Website URL (for 1-Click Login)</span>
                             <input
                               className="mv-input w-full"
                               value={url}
                               onChange={(e) => setUrl(e.target.value)}
-                              placeholder="https://..."
+                              placeholder="https://instagram.com/..."
                             />
                           </label>
                         </div>
@@ -1178,7 +1192,7 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
                         <div className="p-4 rounded-xl bg-black/40 border border-[var(--mv-primary)]/40 space-y-2.5">
                           <div className="flex items-center justify-between">
                             <span className="font-medium text-white">Password</span>
-                            <span className="font-mono text-[11px] text-[var(--mv-primary)]">
+                            <span className="font-mono text-[11px] text-[var(--mv-primary)] tabular-nums">
                               {pwdScore.label} ({pwdScore.score}%)
                             </span>
                           </div>
@@ -1187,7 +1201,7 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
                               className="mv-input flex-1 min-w-0 font-mono"
                               value={password}
                               onChange={(e) => setPassword(e.target.value)}
-                              placeholder="Enter or generate a strong password..."
+                              placeholder="Enter or click Random to generate..."
                             />
                             <div
                               className="flex items-center rounded-lg border border-[var(--mv-border)] bg-black/45 shrink-0"
@@ -1200,7 +1214,7 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
                               >
                                 −
                               </button>
-                              <span className="w-8 text-center font-mono text-xs text-white select-none">
+                              <span className="w-8 text-center font-mono text-xs text-white select-none tabular-nums">
                                 {genLen}
                               </span>
                               <button
@@ -1230,29 +1244,76 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <label className="space-y-1">
-                            <span className="text-[var(--mv-text-muted)]">
-                              2FA / TOTP Secret (Offline Authenticator)
-                            </span>
-                            <input
-                              className="mv-input w-full font-mono uppercase"
-                              value={totpSecret}
-                              onChange={(e) => setTotpSecret(e.target.value)}
-                              placeholder="JBSWY3DPEHPK3PXP"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[var(--mv-text-muted)]">
-                              Recovery Codes (one per line)
-                            </span>
-                            <textarea
-                              className="mv-input w-full h-16 font-mono"
-                              value={recoveryText}
-                              onChange={(e) => setRecoveryText(e.target.value)}
-                            />
-                          </label>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowMoreOptions((v) => !v)}
+                          className="text-xs font-medium text-[var(--mv-primary)] hover:underline"
+                        >
+                          {showMoreOptions
+                            ? 'Hide extra fields'
+                            : '+ More options (Category, Email, 2FA Secret, Recovery Codes)'}
+                        </button>
+
+                        {showMoreOptions && (
+                          <div className="space-y-3 pt-2 border-t border-white/[0.06] mv-fade-in">
+                            <div className="flex flex-wrap gap-1.5">
+                              {PASSWORD_CATEGORIES.map((c) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => setPwdCategory(c.id)}
+                                  className={`px-3 py-1 rounded-full text-xs border transition-colors ${
+                                    pwdCategory === c.id
+                                      ? 'bg-[color-mix(in_srgb,var(--mv-primary)_16%,transparent)] border-[var(--mv-primary)] text-white'
+                                      : 'bg-black/30 border-[var(--mv-border)] text-[var(--mv-text-muted)] hover:text-white'
+                                  }`}
+                                >
+                                  {c.label}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <label className="space-y-1">
+                                <span className="text-[var(--mv-text-muted)]">Service Label</span>
+                                <input
+                                  className="mv-input w-full"
+                                  value={service}
+                                  onChange={(e) => setService(e.target.value)}
+                                  placeholder="Optional display service name"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-[var(--mv-text-muted)]">Secondary Email</span>
+                                <input
+                                  className="mv-input w-full"
+                                  value={email}
+                                  onChange={(e) => setEmail(e.target.value)}
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-[var(--mv-text-muted)]">
+                                  2FA / TOTP Secret (Offline Authenticator)
+                                </span>
+                                <input
+                                  className="mv-input w-full font-mono uppercase"
+                                  value={totpSecret}
+                                  onChange={(e) => setTotpSecret(e.target.value)}
+                                  placeholder="JBSWY3DPEHPK3PXP"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="text-[var(--mv-text-muted)]">
+                                  Recovery Codes (one per line)
+                                </span>
+                                <textarea
+                                  className="mv-input w-full h-16 font-mono"
+                                  value={recoveryText}
+                                  onChange={(e) => setRecoveryText(e.target.value)}
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 

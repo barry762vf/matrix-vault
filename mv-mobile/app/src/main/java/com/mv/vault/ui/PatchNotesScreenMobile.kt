@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -12,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -28,10 +30,56 @@ private data class MobileFeatureGuide(
     val mockup: @Composable (MvPalette) -> Unit
 )
 
+/** Framed mobile semi-photo UI preview card for crisp Android visual walkthroughs */
+@Composable
+private fun MiniPhoneFrame(
+    palette: MvPalette,
+    header: String,
+    badge: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        color = palette.bg,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.elevated)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(header, color = palette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Surface(
+                    color = palette.primary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        badge,
+                        color = palette.primaryBright,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content
+            )
+        }
+    }
+}
+
 /**
  * Platform-specific Visual "What's New" Patch Notes for MV Mobile (Android ONLY).
- * Completely separate from Windows Desktop patch notes — every card shows an in-app
- * Android UI mockup, exact navigation path, and step-by-step instructions.
+ * Completely separate from Windows Desktop patch notes.
  */
 @Composable
 fun PatchNotesModalMobile(
@@ -41,211 +89,135 @@ fun PatchNotesModalMobile(
 ) {
     var tab by remember { mutableStateOf("latest") }
 
-    val androidV150Guides = remember {
+    val androidV160Guides = remember {
         listOf(
             MobileFeatureGuide(
-                title = "1-Tap Trusted Re-Sync",
-                tag = "SYNC",
-                where = "Bottom Bar > Sync > Trusted Devices",
+                title = "Encrypted Money & Debt Ledger",
+                tag = "NEW",
+                where = "Vault Tab > Money chip",
                 steps = listOf(
-                    "Scan your PC QR code once to establish an encrypted 256-bit device trust key.",
-                    "Next time, open Sync and tap your saved PC button under Trusted Devices.",
-                    "Syncs over Wi-Fi or Encrypted Relay automatically with zero camera scan."
+                    "Tap the Money chip right on your Vault screen.",
+                    "Pick Owes Me, I Owe, or Cash, enter a name and amount, and tap Add.",
+                    "Record partial payments with + Pay or tap Mark Settled — syncs directly with Windows PC."
                 ),
                 mockup = { p ->
-                    Surface(
-                        color = p.bg.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, p.primary.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = p.primary, modifier = Modifier.size(14.dp))
-                                Text("Trusted Devices", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Text("1-tap", color = p.muted, fontSize = 10.5.sp)
+                    MiniPhoneFrame(p, "MV Mobile · Money", "SYNCED") {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("OWES ME", color = p.muted, fontSize = 9.sp)
+                                Text("+450 USD", color = p.primary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                             }
-                            Surface(
-                                color = p.primary.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(1.dp, p.primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Laptop, contentDescription = null, tint = p.primaryBright, modifier = Modifier.size(15.dp))
-                                    Text("Sync OMEN-PC", color = p.primaryBright, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                }
+                            Column {
+                                Text("I OWE", color = p.muted, fontSize = 9.sp)
+                                Text("-120 USD", color = p.danger, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("NET", color = p.muted, fontSize = 9.sp)
+                                Text("+330 USD", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                             }
                         }
-                    }
-                }
-            ),
-            MobileFeatureGuide(
-                title = "Android System Autofill",
-                tag = "ANDROID ONLY",
-                where = "Top Bar > Settings > Enable System Autofill",
-                steps = listOf(
-                    "Open Settings and tap Enable System Autofill to select MV Vault in Android settings.",
-                    "When MV Vault is unlocked, tap any login box in Chrome or another app.",
-                    "Pick your saved MV Vault login right above your keyboard. Wipes from RAM on lock."
-                ),
-                mockup = { p ->
-                    Surface(
-                        color = p.bg.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Surface(
-                                color = p.elevated,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    "Username or email...",
-                                    color = p.muted,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                )
-                            }
-                            Surface(
-                                color = p.primary.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, p.primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.Default.Key, contentDescription = null, tint = p.primary, modifier = Modifier.size(14.dp))
-                                    Text("MV Vault: GitHub (personal)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            ),
-            MobileFeatureGuide(
-                title = "Encrypted Trash & 1-Tap Restore",
-                tag = "SAFETY",
-                where = "Vault Tab > Top Bar > Trash",
-                steps = listOf(
-                    "Deleting any password, file, contact, or note moves it safely to Encrypted Trash.",
-                    "Tap the Trash icon in the top bar whenever you want to review deleted items.",
-                    "Tap Restore to bring an item back immediately, or Empty Trash to shred forever."
-                ),
-                mockup = { p ->
-                    Surface(
-                        color = p.bg.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp).fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Surface(
+                            color = p.elevated,
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = p.amber, modifier = Modifier.size(16.dp))
-                                Column {
-                                    Text("Recovery Codes", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("In Trash · Encrypted", color = p.muted, fontSize = 10.sp)
-                                }
-                            }
-                            Surface(
-                                color = p.primary.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(7.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    "Restore",
-                                    color = p.primaryBright,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
+                                Text("Omar · Dinner Split", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                Text("Mark Settled", color = p.primaryBright, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "120fps Async Photo Thumbnails",
-                tag = "SPEED",
-                where = "Vault Tab > Photos & Files Grid",
+                title = "Faster 3-Field Passwords & Quick App Chips",
+                tag = "EASIER INPUT",
+                where = "Passwords Tab > + Add",
                 steps = listOf(
-                    "Encrypted photo thumbnails now decrypt off the UI thread with an in-memory LRU cache.",
-                    "Scroll smoothly at 120fps even with dozens of encrypted photos in your vault.",
-                    "The thumbnail RAM cache is wiped immediately whenever your vault locks."
+                    "Tap Instagram, Facebook, Gmail, GitHub, or Discord to auto-fill the app and login URL.",
+                    "Only App, Username, and Password show upfront — extra fields stay tucked under More options.",
+                    "Use Android System Autofill in Settings to fill those logins natively in Chrome and apps."
                 ),
                 mockup = { p ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf("IMG_4021.JPG", "DOC_SCAN.PNG").forEach { name ->
-                            Surface(
-                                color = p.bg.copy(alpha = 0.85f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, p.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(44.dp)
-                                            .background(p.primary.copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Default.Image, contentDescription = null, tint = p.primary, modifier = Modifier.size(20.dp))
-                                    }
+                    MiniPhoneFrame(p, "Add Password", "3 FIELDS") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Instagram", "Facebook", "Gmail").forEachIndexed { idx, app ->
+                                Surface(
+                                    color = if (idx == 0) p.primary.copy(alpha = 0.2f) else p.elevated,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, if (idx == 0) p.primary else p.border)
+                                ) {
                                     Text(
-                                        name,
-                                        color = Color.White,
+                                        app,
+                                        color = if (idx == 0) p.primaryBright else p.muted,
                                         fontSize = 10.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
                         }
+                        Surface(color = p.elevated, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text("@alex.studio · ••••••••••••", color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(8.dp))
+                        }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "100 MB Smart Media Sync",
-                tag = "FAST SYNC",
-                where = "Bottom Bar > Sync (Automatic)",
+                title = "Auto-Check Updates & Android Notifications",
+                tag = "UPDATES",
+                where = "Top Bar > Settings > Update Notifications",
                 steps = listOf(
-                    "Single-file sync size increased 4x from 25 MB up to 100 MB.",
-                    "Pre-compressed photos, videos, and PDFs automatically skip wasted GZIP compression.",
-                    "Smart Delta APK updates still download only the small patch instead of the full APK."
+                    "MV Mobile now checks GitHub Releases automatically when unlocked (ON by default).",
+                    "Turn on Update Notifications in Settings to grant Android permission for instant release alerts.",
+                    "Smart Delta patches (~2.4 MB) update your phone without re-downloading the full APK."
                 ),
                 mockup = { p ->
-                    Surface(
-                        color = p.bg.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    MiniPhoneFrame(p, "Android Notification", "AUTO-CHECK ON") {
                         Row(
-                            modifier = Modifier.padding(10.dp).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.Bolt, contentDescription = null, tint = p.primary, modifier = Modifier.size(16.dp))
-                                Column {
-                                    Text("Up to 100 MB per file", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("Smart media bypass · AES-256-GCM", color = p.muted, fontSize = 10.sp)
-                                }
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
+                            Column {
+                                Text("MV Vault v${GitHubUpdater.CURRENT_VERSION} Available", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
+                                Text("Smart Delta (2.4 MB) ready in Settings", color = p.muted, fontSize = 10.sp)
                             }
-                            Text("4x", color = p.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+            ),
+            MobileFeatureGuide(
+                title = "5 Curated Studio Themes & Smooth Motion",
+                tag = "VISUALS",
+                where = "Top Bar > Settings > Matrix Theme",
+                steps = listOf(
+                    "Upgraded the flagship Obsidian Matrix theme for deeper OLED contrast and cleaner colors.",
+                    "Pick from 5 calibrated palettes: Obsidian Matrix, Midnight Cobalt, Carbon Amber, Crimson, and Mono.",
+                    "Enjoy smooth slide-and-fade transitions when moving between tabs."
+                ),
+                mockup = { p ->
+                    MiniPhoneFrame(p, "Studio Themes", "5 PALETTES") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf(
+                                Color(0xFF10E87A),
+                                Color(0xFF38BDF8),
+                                Color(0xFFF59E0B),
+                                Color(0xFFF43F5E),
+                                Color(0xFFE4E4E7)
+                            ).forEach { col ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(col)
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text("OLED Tuned", color = p.muted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -284,8 +256,8 @@ fun PatchNotesModalMobile(
                     }
                 }
                 Text(
-                    if (autoOpened) "Updated successfully — see how to reach and use the new mobile features."
-                    else "Android-specific release guide with visual previews.",
+                    if (autoOpened) "Updated successfully — visual guide to what is new on Android."
+                    else "Android-only release walkthrough with visual previews.",
                     color = palette.muted,
                     fontSize = 12.sp
                 )
@@ -310,7 +282,7 @@ fun PatchNotesModalMobile(
                 }
 
                 if (tab == "latest") {
-                    androidV150Guides.forEach { guide ->
+                    androidV160Guides.forEach { guide ->
                         Surface(
                             color = palette.elevated.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(14.dp),
@@ -330,10 +302,8 @@ fun PatchNotesModalMobile(
                                     Text(guide.tag, color = palette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                 }
 
-                                // In-app miniature Android UI preview
                                 guide.mockup(palette)
 
-                                // Where to find it badge
                                 Surface(
                                     color = palette.primary.copy(alpha = 0.1f),
                                     shape = RoundedCornerShape(8.dp),
@@ -355,7 +325,6 @@ fun PatchNotesModalMobile(
                                     }
                                 }
 
-                                // Step-by-step instructions
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     guide.steps.forEachIndexed { i, step ->
                                         Text(
@@ -377,13 +346,11 @@ fun PatchNotesModalMobile(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Android Mobile v1.4.1", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            Text("• Anti-Slop mobile redesign: removed bloated hero banners and technical jargon.", color = palette.muted, fontSize = 12.sp)
-                            Text("• Smart Delta APK updater (~2.3 MB patches vs full 23 MB APK).", color = palette.muted, fontSize = 12.sp)
+                            Text("Android Mobile v1.5.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("• 1-Tap Trusted Re-Sync, Android System Autofill, Encrypted Trash & Restore, and 120fps Async Thumbnails.", color = palette.muted, fontSize = 12.sp)
                             Spacer(Modifier.height(4.dp))
-                            Text("Android Mobile v1.4.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            Text("• Phone <-> Phone on-screen QR hosting, 3-way Sync direction, and live animated transfer beams.", color = palette.muted, fontSize = 12.sp)
-                            Text("• Full Passwords Show/Edit/Delete, People Edit/Delete, and Folder CRUD.", color = palette.muted, fontSize = 12.sp)
+                            Text("Android Mobile v1.4.1", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("• Anti-Slop mobile redesign and Smart Delta APK updater.", color = palette.muted, fontSize = 12.sp)
                         }
                     }
                 }

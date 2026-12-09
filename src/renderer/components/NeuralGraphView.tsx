@@ -1,24 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Crosshair,
+  Coins,
   ExternalLink,
+  FileText,
   Folder as FolderIcon,
   GitBranch,
-  Hash,
   KeyRound,
   Link2,
   Maximize2,
-  Network,
   RotateCcw,
   Search,
-  Sparkles,
+  StickyNote,
   Unlink,
   Users,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { VaultFolder, VaultItem } from '../../shared/types';
+import type { VaultFolder, VaultItem, VaultItemKind } from '../../shared/types';
 import { retroSfx } from '../audio/retroSfx';
 
 interface NeuralGraphViewProps {
@@ -31,11 +30,13 @@ interface NeuralGraphViewProps {
 
 interface GraphNode {
   id: string;
-  nodeType: 'folder' | VaultItem['kind'];
+  nodeType: 'folder' | VaultItemKind;
   label: string;
-  sublabel?: string;
+  sublabel: string;
   x: number;
   y: number;
+  width: number;
+  height: number;
   color: string;
   item?: VaultItem;
   folder?: VaultFolder;
@@ -53,11 +54,25 @@ const NODE_COLORS: Record<GraphNode['nodeType'], string> = {
   folder: '#10e87a',
   person: '#38bdf8',
   password: '#f59e0b',
-  note: '#34d399',
+  finance: '#34d399',
+  note: '#22d3ee',
   link: '#60a5fa',
   custom: '#c084fc',
   file: '#2dd4bf',
 };
+
+const FILTER_TABS: Array<{ id: 'all' | VaultItemKind; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'password', label: 'Passwords' },
+  { id: 'finance', label: 'Money' },
+  { id: 'person', label: 'People' },
+  { id: 'note', label: 'Notes' },
+  { id: 'file', label: 'Files' },
+];
+
+function truncateText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
 
 export const NeuralGraphView: React.FC<NeuralGraphViewProps> = ({
   folders,
@@ -69,36 +84,28 @@ export const NeuralGraphView: React.FC<NeuralGraphViewProps> = ({
   const activeFolders = useMemo(() => folders.filter((f) => !f.deletedAt), [folders]);
   const activeItems = useMemo(() => items.filter((i) => !i.deletedAt), [items]);
 
-  const [showFolders, setShowFolders] = useState(true);
-  const [showTagLinks, setShowTagLinks] = useState(true);
-  const [showPulses, setShowPulses] = useState(true);
+  const [kindFilter, setKindFilter] = useState<'all' | VaultItemKind>('all');
+  const [groupMode, setGroupMode] = useState<'type' | 'folder'>('folder');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-
-  // Connect Mode state
   const [connectMode, setConnectMode] = useState(false);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
-  const [pendingConnect, setPendingConnect] = useState<{
-    sourceId: string;
-    targetId: string;
-    label: string;
-  } | null>(null);
-
-  // Inspector direct connect dropdown
   const [connectTargetId, setConnectTargetId] = useState('');
   const [connectTargetLabel, setConnectTargetLabel] = useState('');
-
-  // Search fly-to
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
 
-  // Pan & Zoom camera (world coords centered around 0,0)
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [overrides, setOverrides] = useState<Record<string, { x: number; y: number }>>({});
 
-  // Pointer interaction refs + accurate responsive canvas dimensions
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 1000, h: 640 });
+  const [isPanning, setIsPanning] = useState(false);
+
+  const dragRef = useRef<
+    | { type: 'pan'; sx: number; sy: number; ox: number; oy: number }
+    | { type: 'node'; id: string; sx: number; sy: number; ox: number; oy: number }
+    | null
+  >(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -110,280 +117,251 @@ export const NeuralGraphView: React.FC<NeuralGraphViewProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const dragStateRef = useRef<
-    | { type: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
-    | { type: 'node'; nodeId: string; startX: number; startY: number; origX: number; origY: number }
-    | null
-  >(null);
-  const [isPanning, setIsPanning] = useState(false);
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activeItems.filter((it) => {
+      if (kindFilter !== 'all' && it.kind !== kindFilter) return false;
+      if (!q) return true;
+      return `${it.title} ${it.kind} ${it.tags.join(' ')} ${it.password?.service || ''} ${it.person?.fullName || ''} ${it.finance?.counterparty || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [activeItems, kindFilter, searchQuery]);
 
-  // Spatial cluster layout: Folders arranged in a spacious outer ring,
-  // items orbiting their parent folder cluster (or central core if unfoldered)
+  // Guaranteed non-overlapping structured column layout (readable at 100% zoom!)
   const { nodes, edges } = useMemo(() => {
     const outNodes: GraphNode[] = [];
     const outEdges: GraphEdge[] = [];
 
-    const folderMap = new Map(activeFolders.map((f) => [f.id, f]));
-    const itemsByFolder = new Map<string, VaultItem[]>();
-    const rootItems: VaultItem[] = [];
+    const groups: Array<{
+      id: string;
+      title: string;
+      color: string;
+      folder?: VaultFolder;
+      items: VaultItem[];
+    }> = [];
 
-    for (const it of activeItems) {
-      if (it.folderId && folderMap.has(it.folderId)) {
-        const arr = itemsByFolder.get(it.folderId) || [];
-        arr.push(it);
-        itemsByFolder.set(it.folderId, arr);
-      } else {
-        rootItems.push(it);
+    if (groupMode === 'folder') {
+      const folderMap = new Map(activeFolders.map((f) => [f.id, f]));
+      const buckets = new Map<string, VaultItem[]>();
+      const unfoldered: VaultItem[] = [];
+      for (const it of filteredItems) {
+        if (it.folderId && folderMap.has(it.folderId)) {
+          const arr = buckets.get(it.folderId) || [];
+          arr.push(it);
+          buckets.set(it.folderId, arr);
+        } else {
+          unfoldered.push(it);
+        }
+      }
+      for (const f of activeFolders) {
+        const list = buckets.get(f.id) || [];
+        if (list.length > 0 || (kindFilter === 'all' && !searchQuery.trim())) {
+          groups.push({
+            id: `fld:${f.id}`,
+            title: f.name,
+            color: f.color || NODE_COLORS.folder,
+            folder: f,
+            items: list,
+          });
+        }
+      }
+      if (unfoldered.length > 0) {
+        groups.push({
+          id: 'fld:root',
+          title: 'Vault Root',
+          color: '#7d9489',
+          items: unfoldered,
+        });
+      }
+    } else {
+      const typeOrder: Array<{ kind: VaultItemKind; title: string }> = [
+        { kind: 'password', title: 'Passwords' },
+        { kind: 'finance', title: 'Money & Debt' },
+        { kind: 'person', title: 'People' },
+        { kind: 'note', title: 'Notes' },
+        { kind: 'file', title: 'Files' },
+        { kind: 'link', title: 'Links' },
+        { kind: 'custom', title: 'Cards' },
+      ];
+      for (const t of typeOrder) {
+        const list = filteredItems.filter((i) => i.kind === t.kind);
+        if (list.length > 0) {
+          groups.push({
+            id: `grp:${t.kind}`,
+            title: t.title,
+            color: NODE_COLORS[t.kind],
+            items: list,
+          });
+        }
       }
     }
 
-    const folderCenters = new Map<string, { x: number; y: number }>();
-    const fCount = Math.max(1, activeFolders.length);
-    const ringRadius = Math.max(270, fCount * 48);
+    const colSpacing = 228;
+    const rowSpacing = 64;
+    const totalW = Math.max(1, groups.length - 1) * colSpacing;
+    const startX = -totalW / 2;
 
-    activeFolders.forEach((f, idx) => {
-      const angle = (idx / fCount) * Math.PI * 2 - Math.PI / 2;
-      const fx = Math.cos(angle) * ringRadius;
-      const fy = Math.sin(angle) * ringRadius;
-      const fid = `fld:${f.id}`;
-      const ov = overrides[fid];
-      const finalPos = ov ? { x: ov.x, y: ov.y } : { x: fx, y: fy };
-      folderCenters.set(f.id, finalPos);
+    groups.forEach((grp, colIdx) => {
+      const baseX = startX + colIdx * colSpacing;
+      const headY = -210;
+      const headOv = overrides[grp.id];
+      const hx = headOv ? headOv.x : baseX;
+      const hy = headOv ? headOv.y : headY;
 
-      if (showFolders) {
-        outNodes.push({
-          id: fid,
-          nodeType: 'folder',
-          label: f.name,
-          sublabel: `${(itemsByFolder.get(f.id) || []).length} items`,
-          x: finalPos.x,
-          y: finalPos.y,
-          color: f.color || NODE_COLORS.folder,
-          folder: f,
-        });
-      }
-    });
+      outNodes.push({
+        id: grp.id,
+        nodeType: 'folder',
+        label: grp.title,
+        sublabel: `${grp.items.length} item${grp.items.length === 1 ? '' : 's'}`,
+        x: hx,
+        y: hy,
+        width: 176,
+        height: 42,
+        color: grp.color,
+        folder: grp.folder,
+      });
 
-    // Place items orbiting their folder with generous non-overlapping spacing
-    activeFolders.forEach((f, fIdx) => {
-      const cluster = itemsByFolder.get(f.id) || [];
-      const center = folderCenters.get(f.id) || { x: 0, y: 0 };
-      const baseAngle = (fIdx / fCount) * Math.PI * 2 - Math.PI / 2;
-      cluster.forEach((it, i) => {
-        const orbitR = cluster.length <= 4 ? 120 : 138 + Math.floor(i / 6) * 64;
-        const spread = (i / Math.max(1, cluster.length)) * Math.PI * 2 + baseAngle;
-        const defX = center.x + Math.cos(spread) * orbitR;
-        const defY = center.y + Math.sin(spread) * orbitR;
+      grp.items.forEach((it, rowIdx) => {
+        const iy = headY + 76 + rowIdx * rowSpacing;
         const ov = overrides[it.id];
+        const sub =
+          it.kind === 'finance' && it.finance
+            ? `${it.finance.entryType === 'i-owe' ? '-' : '+'}${it.finance.amount} ${it.finance.currency}`
+            : it.password?.username ||
+              it.person?.relationship ||
+              it.file?.extension?.toUpperCase() ||
+              it.kind.toUpperCase();
+
         outNodes.push({
           id: it.id,
           nodeType: it.kind,
           label: it.title,
-          sublabel:
-            it.person?.organization ||
-            it.password?.service ||
-            it.file?.extension?.toUpperCase() ||
-            it.kind,
-          x: ov ? ov.x : defX,
-          y: ov ? ov.y : defY,
+          sublabel: sub,
+          x: ov ? ov.x : baseX,
+          y: ov ? ov.y : iy,
+          width: 176,
+          height: 46,
           color: NODE_COLORS[it.kind],
           item: it,
         });
 
-        if (showFolders) {
-          outEdges.push({
-            id: `fld-edge-${f.id}-${it.id}`,
-            from: `fld:${f.id}`,
-            to: it.id,
-            kind: 'folder',
-          });
-        }
+        outEdges.push({
+          id: `grp-e-${grp.id}-${it.id}`,
+          from: grp.id,
+          to: it.id,
+          kind: 'folder',
+        });
       });
     });
 
-    // Root items in clean spacious non-overlapping inner ring
-    rootItems.forEach((it, idx) => {
-      const r = rootItems.length === 1 ? 0 : Math.max(120, rootItems.length * 22) + Math.floor(idx / 8) * 72;
-      const angle = (idx / Math.max(1, rootItems.length)) * Math.PI * 2 - Math.PI / 2;
-      const defX = Math.cos(angle) * r;
-      const defY = Math.sin(angle) * r;
-      const ov = overrides[it.id];
-      outNodes.push({
-        id: it.id,
-        nodeType: it.kind,
-        label: it.title,
-        sublabel:
-          it.person?.organization ||
-          it.password?.service ||
-          it.file?.extension?.toUpperCase() ||
-          it.kind,
-        x: ov ? ov.x : defX,
-        y: ov ? ov.y : defY,
-        color: NODE_COLORS[it.kind],
-        item: it,
-      });
-    });
-
-    // Explicit direct intel links (preserving edge labels!)
-    const validItemSet = new Set(activeItems.map((i) => i.id));
-    const linkEdgeMap = new Map<string, GraphEdge>();
-
-    const upsertDirectLink = (a: string, b: string, label?: string) => {
-      if (a === b || !validItemSet.has(a) || !validItemSet.has(b)) return;
-      const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-      const existing = linkEdgeMap.get(key);
-      if (existing) {
-        if (!existing.label && label) existing.label = label;
-        return;
+    // Direct user-created relationship links between items
+    const visibleIds = new Set(outNodes.map((n) => n.id));
+    const seenPairs = new Set<string>();
+    for (const it of filteredItems) {
+      const targets: Array<{ id: string; label?: string }> = [];
+      for (const e of it.links || []) targets.push({ id: e.targetId, label: e.label });
+      for (const tid of it.linkedItemIds || []) {
+        if (!targets.some((t) => t.id === tid)) targets.push({ id: tid });
       }
-      linkEdgeMap.set(key, {
-        id: `link-${key}`,
-        from: a,
-        to: b,
-        kind: 'link',
-        label: label?.trim() || undefined,
-      });
-    };
-
-    for (const it of activeItems) {
-      for (const edge of it.links || []) {
-        upsertDirectLink(it.id, edge.targetId, edge.label);
-      }
-      for (const lid of it.person?.linkedItemIds || []) {
-        upsertDirectLink(it.id, lid);
-      }
-      for (const lid of it.linkedItemIds || []) {
-        upsertDirectLink(it.id, lid);
-      }
-    }
-    outEdges.push(...linkEdgeMap.values());
-
-    // Shared tag bridges
-    if (showTagLinks) {
-      const tagMap = new Map<string, string[]>();
-      for (const it of activeItems) {
-        for (const t of it.tags) {
-          const clean = t.trim().toLowerCase();
-          if (!clean) continue;
-          const arr = tagMap.get(clean) || [];
-          arr.push(it.id);
-          tagMap.set(clean, arr);
-        }
-      }
-      for (const [tag, ids] of tagMap.entries()) {
-        if (ids.length < 2 || ids.length > 12) continue;
-        for (let i = 0; i < ids.length - 1; i++) {
-          const pairKey = ids[i] < ids[i + 1] ? `${ids[i]}|${ids[i + 1]}` : `${ids[i + 1]}|${ids[i]}`;
-          if (linkEdgeMap.has(pairKey)) continue;
-          outEdges.push({
-            id: `tag-${tag}-${ids[i]}-${ids[i + 1]}`,
-            from: ids[i],
-            to: ids[i + 1],
-            kind: 'tag',
-            label: `#${tag}`,
-          });
-        }
+      for (const t of targets) {
+        if (!visibleIds.has(t.id) || t.id === it.id) continue;
+        const key = [it.id, t.id].sort().join('::');
+        if (seenPairs.has(key)) continue;
+        seenPairs.add(key);
+        outEdges.push({
+          id: `lnk-${key}`,
+          from: it.id,
+          to: t.id,
+          kind: 'link',
+          label: t.label,
+        });
       }
     }
 
     return { nodes: outNodes, edges: outEdges };
-  }, [activeFolders, activeItems, showFolders, showTagLinks, overrides]);
+  }, [activeFolders, filteredItems, groupMode, kindFilter, overrides, searchQuery]);
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selectedNode = selectedId ? nodeMap.get(selectedId) || null : null;
 
-  const connectedIds = useMemo(() => {
-    if (!selectedId) return new Set<string>();
+  const connectedToSelected = useMemo(() => {
+    if (!selectedId) return null;
     const set = new Set<string>([selectedId]);
     for (const e of edges) {
       if (e.from === selectedId) set.add(e.to);
       if (e.to === selectedId) set.add(e.from);
     }
     return set;
-  }, [selectedId, edges]);
+  }, [edges, selectedId]);
 
-  const searchMatches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return [];
-    return nodes
-      .filter((n) => `${n.label} ${n.sublabel || ''}`.toLowerCase().includes(q))
-      .slice(0, 8);
-  }, [nodes, searchQuery]);
+  const directLinksOfSelected = useMemo(() => {
+    if (!selectedNode?.item) return [];
+    const id = selectedNode.item.id;
+    return edges
+      .filter((e) => e.kind === 'link' && (e.from === id || e.to === id))
+      .map((e) => {
+        const otherId = e.from === id ? e.to : e.from;
+        return { edge: e, peer: nodeMap.get(otherId) };
+      })
+      .filter((x) => Boolean(x.peer?.item));
+  }, [edges, nodeMap, selectedNode]);
 
-  const flyToNode = useCallback((node: GraphNode) => {
-    retroSfx.click();
-    setSelectedId(node.id);
-    setZoom(1.25);
-    setPan({ x: -node.x * 1.25, y: -node.y * 1.25 });
-    setSearchOpen(false);
-    setSearchQuery('');
-  }, []);
-
-  const fitToScreen = useCallback(() => {
-    retroSfx.click();
-    if (nodes.length === 0 || !containerRef.current) {
+  const fitView = useCallback(() => {
+    if (nodes.length === 0) {
       setPan({ x: 0, y: 0 });
       setZoom(1);
       return;
     }
-    const rect = containerRef.current.getBoundingClientRect();
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
     for (const n of nodes) {
-      if (n.x < minX) minX = n.x;
-      if (n.x > maxX) maxX = n.x;
-      if (n.y < minY) minY = n.y;
-      if (n.y > maxY) maxY = n.y;
+      minX = Math.min(minX, n.x - n.width / 2);
+      maxX = Math.max(maxX, n.x + n.width / 2);
+      minY = Math.min(minY, n.y - n.height / 2);
+      maxY = Math.max(maxY, n.y + n.height / 2);
     }
-    const spanX = Math.max(240, maxX - minX + 180);
-    const spanY = Math.max(240, maxY - minY + 180);
-    const nextZoom = Math.max(0.35, Math.min(1.35, Math.min(rect.width / spanX, rect.height / spanY)));
-    const midX = (minX + maxX) / 2;
-    const midY = (minY + maxY) / 2;
+    const spanX = Math.max(240, maxX - minX + 120);
+    const spanY = Math.max(220, maxY - minY + 120);
+    const nextZoom = Math.max(0.55, Math.min(1.15, Math.min(canvasSize.w / spanX, canvasSize.h / spanY)));
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
     setZoom(nextZoom);
-    setPan({ x: -midX * nextZoom, y: -midY * nextZoom });
-  }, [nodes]);
+    setPan({ x: -cx * nextZoom, y: -cy * nextZoom });
+  }, [canvasSize.h, canvasSize.w, nodes]);
+
+  useEffect(() => {
+    fitView();
+  }, [groupMode, kindFilter]);
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setZoom((z) => Math.max(0.25, Math.min(2.5, Number((z * factor).toFixed(3)))));
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    setZoom((z) => Math.max(0.45, Math.min(1.85, z * factor)));
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
-    dragStateRef.current = {
-      type: 'pan',
-      startX: e.clientX,
-      startY: e.clientY,
-      origPanX: pan.x,
-      origPanY: pan.y,
-    };
     setIsPanning(true);
+    dragRef.current = { type: 'pan', sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y };
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    const d = dragStateRef.current;
+    const d = dragRef.current;
     if (!d) return;
     if (d.type === 'pan') {
-      setPan({
-        x: d.origPanX + (e.clientX - d.startX),
-        y: d.origPanY + (e.clientY - d.startY),
-      });
+      setPan({ x: d.ox + (e.clientX - d.sx), y: d.oy + (e.clientY - d.sy) });
     } else if (d.type === 'node') {
-      const dx = (e.clientX - d.startX) / zoom;
-      const dy = (e.clientY - d.startY) / zoom;
-      setOverrides((prev) => ({
-        ...prev,
-        [d.nodeId]: { x: d.origX + dx, y: d.origY + dy },
-      }));
+      const dx = (e.clientX - d.sx) / zoom;
+      const dy = (e.clientY - d.sy) / zoom;
+      setOverrides((prev) => ({ ...prev, [d.id]: { x: d.ox + dx, y: d.oy + dy } }));
     }
   };
 
   const handlePointerUp = () => {
-    dragStateRef.current = null;
+    dragRef.current = null;
     setIsPanning(false);
   };
 
@@ -395,679 +373,400 @@ export const NeuralGraphView: React.FC<NeuralGraphViewProps> = ({
         setSelectedId(node.id);
         return;
       }
-      if (connectSourceId === node.id) {
-        setConnectSourceId(null);
-        return;
+      if (connectSourceId !== node.id) {
+        onLinkItems(connectSourceId, node.id, 'related');
+        retroSfx.success();
       }
-      setPendingConnect({ sourceId: connectSourceId, targetId: node.id, label: '' });
+      setConnectSourceId(null);
+      setConnectMode(false);
+      setSelectedId(node.id);
       return;
     }
-    setSelectedId(node.id);
+    setSelectedId((cur) => (cur === node.id ? null : node.id));
   };
 
-  const confirmPendingConnect = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingConnect) return;
-    retroSfx.clipSnap();
-    onLinkItems(
-      pendingConnect.sourceId,
-      pendingConnect.targetId,
-      pendingConnect.label.trim() || undefined
-    );
-    setPendingConnect(null);
-    setConnectSourceId(null);
-  };
-
-  const explicitLinksForSelected = useMemo(() => {
-    if (!selectedNode?.item) return [] as Array<{ item: VaultItem; label?: string }>;
-    const map = new Map<string, string | undefined>();
-    const sel = selectedNode.item;
-    for (const edge of sel.links || []) map.set(edge.targetId, edge.label);
-    for (const id of sel.linkedItemIds || []) if (!map.has(id)) map.set(id, undefined);
-    for (const id of sel.person?.linkedItemIds || []) if (!map.has(id)) map.set(id, undefined);
-    for (const other of activeItems) {
-      const revEdge = other.links?.find((e) => e.targetId === sel.id);
-      if (revEdge && !map.has(other.id)) map.set(other.id, revEdge.label);
-      if (
-        (other.linkedItemIds?.includes(sel.id) || other.person?.linkedItemIds?.includes(sel.id)) &&
-        !map.has(other.id)
-      ) {
-        map.set(other.id, undefined);
-      }
+  const renderNodeTypeIcon = (t: GraphNode['nodeType']) => {
+    switch (t) {
+      case 'folder':
+        return <FolderIcon size={13} />;
+      case 'password':
+        return <KeyRound size={13} />;
+      case 'finance':
+        return <Coins size={13} />;
+      case 'person':
+        return <Users size={13} />;
+      case 'note':
+        return <StickyNote size={13} />;
+      default:
+        return <FileText size={13} />;
     }
-    return activeItems
-      .filter((i) => map.has(i.id))
-      .map((item) => ({ item, label: map.get(item.id) }));
-  }, [selectedNode, activeItems]);
-
-  // Curved path calculation for smooth Matrix bezier links
-  const buildCurve = (ax: number, ay: number, bx: number, by: number, bend = 0.14) => {
-    const mx = (ax + bx) / 2;
-    const my = (ay + by) / 2;
-    const dx = bx - ax;
-    const dy = by - ay;
-    const cx = mx - dy * bend;
-    const cy = my + dx * bend;
-    const labelX = 0.25 * ax + 0.5 * cx + 0.25 * bx;
-    const labelY = 0.25 * ay + 0.5 * cy + 0.25 * by;
-    return { path: `M ${ax} ${ay} Q ${cx} ${cy} ${bx} ${by}`, labelX, labelY };
   };
-
-  const directLinkCount = edges.filter((e) => e.kind === 'link').length;
 
   return (
-    <div className="flex flex-col h-full w-full relative overflow-hidden bg-[#040907]">
-      {/* TOP FLOATING GLASS COMMAND BAR */}
-      <div className="absolute top-3.5 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        {/* Left: Title + Search Fly-To */}
-        <div className="flex items-center gap-2 pointer-events-auto">
-          <div className="mv-glass mv-matrix-rim px-3.5 py-2 flex items-center gap-2.5">
-            <Network size={16} className="text-[var(--mv-primary)]" />
-            <div>
-              <div className="mv-font-display text-xs font-bold text-white leading-tight">
-                Intel Map
-              </div>
-              <div className="text-[10px] font-mono text-[var(--mv-text-muted)]">
-                {activeItems.length} nodes · {directLinkCount} links
-              </div>
-            </div>
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+      {/* Clean Top Filter & Control Toolbar */}
+      <div className="px-5 py-3 border-b border-white/[0.08] bg-black/30 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search
+              size={13}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--mv-text-muted)] pointer-events-none"
+            />
+            <input
+              className="mv-input py-1 pl-8 pr-3 text-xs w-48"
+              placeholder="Filter map..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
           </div>
 
-          <div className="relative">
-            <div className="mv-glass px-2.5 py-1.5 flex items-center gap-2 w-56">
-              <Search size={13} className="text-[var(--mv-text-muted)] shrink-0" />
-              <input
-                className="bg-transparent text-xs text-white outline-none w-full placeholder:text-[var(--mv-text-muted)]"
-                placeholder="Fly to node..."
-                value={searchQuery}
-                onFocus={() => setSearchOpen(true)}
-                onBlur={() => setTimeout(() => setSearchOpen(false), 160)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setSearchOpen(true);
+          <div className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-black/40 p-0.5">
+            {FILTER_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  retroSfx.click();
+                  setKindFilter(t.id);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchMatches[0]) {
-                    flyToNode(searchMatches[0]);
-                  }
-                }}
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="text-[var(--mv-text-muted)] hover:text-white"
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-
-            {searchOpen && searchMatches.length > 0 && (
-              <div className="absolute left-0 top-full mt-1.5 w-64 mv-glass p-1.5 space-y-0.5 z-30 shadow-2xl">
-                {searchMatches.map((n) => (
-                  <button
-                    key={n.id}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      flyToNode(n);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: n.color }}
-                      />
-                      <span className="text-white truncate">{n.label}</span>
-                    </span>
-                    <span className="text-[10px] text-[var(--mv-text-muted)] capitalize shrink-0">
-                      {n.nodeType}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                  kindFilter === t.id
+                    ? 'bg-white/[0.12] text-white'
+                    : 'text-[var(--mv-text-muted)] hover:text-white'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Right: Mode Toggles */}
-        <div className="flex items-center gap-1.5 pointer-events-auto mv-glass p-1.5">
+        <div className="flex items-center gap-1.5">
+          <div className="flex rounded-lg border border-white/[0.08] bg-black/40 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                setGroupMode('folder');
+                setOverrides({});
+              }}
+              className={`px-2.5 py-1 rounded-md font-medium ${
+                groupMode === 'folder' ? 'bg-white/[0.12] text-white' : 'text-[var(--mv-text-muted)]'
+              }`}
+            >
+              By Folder
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGroupMode('type');
+                setOverrides({});
+              }}
+              className={`px-2.5 py-1 rounded-md font-medium ${
+                groupMode === 'type' ? 'bg-white/[0.12] text-white' : 'text-[var(--mv-text-muted)]'
+              }`}
+            >
+              By Type
+            </button>
+          </div>
+
           <button
-            className={`mv-btn py-1 px-2.5 text-xs ${
-              connectMode ? 'mv-btn-primary' : 'mv-btn-ghost'
-            }`}
+            type="button"
             onClick={() => {
               retroSfx.click();
               setConnectMode((v) => !v);
               setConnectSourceId(null);
-              setPendingConnect(null);
             }}
+            className={`mv-btn py-1 px-2.5 text-xs ${connectMode ? 'mv-btn-primary' : ''}`}
           >
             <GitBranch size={13} />
-            {connectMode ? 'Connect: Active' : 'Connect Mode'}
+            {connectMode ? (connectSourceId ? 'Click Target' : 'Click Source') : 'Connect'}
           </button>
-          <div className="w-px h-4 bg-white/10" />
-          <button
-            className={`mv-btn py-1 px-2.5 text-xs ${showFolders ? 'bg-white/10 text-white' : 'mv-btn-ghost'}`}
-            onClick={() => setShowFolders((v) => !v)}
-          >
-            <FolderIcon size={13} /> Folders
+
+          <button type="button" className="mv-btn p-1.5" onClick={() => setZoom((z) => Math.min(1.85, z * 1.15))} title="Zoom In">
+            <ZoomIn size={13} />
           </button>
-          <button
-            className={`mv-btn py-1 px-2.5 text-xs ${showTagLinks ? 'bg-white/10 text-white' : 'mv-btn-ghost'}`}
-            onClick={() => setShowTagLinks((v) => !v)}
-          >
-            <Hash size={13} /> Tags
+          <button type="button" className="mv-btn p-1.5" onClick={() => setZoom((z) => Math.max(0.45, z * 0.85))} title="Zoom Out">
+            <ZoomOut size={13} />
           </button>
-          <button
-            className={`mv-btn py-1 px-2.5 text-xs ${showPulses ? 'bg-white/10 text-[var(--mv-primary)]' : 'mv-btn-ghost'}`}
-            onClick={() => setShowPulses((v) => !v)}
-            title="Toggle Matrix data stream pulses"
-          >
-            <Sparkles size={13} /> Pulses
+          <button type="button" className="mv-btn p-1.5" onClick={fitView} title="Fit Map">
+            <Maximize2 size={13} />
           </button>
+          {Object.keys(overrides).length > 0 && (
+            <button type="button" className="mv-btn p-1.5" onClick={() => setOverrides({})} title="Reset Layout">
+              <RotateCcw size={13} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* CONNECT MODE INSTRUCTION BANNER */}
-      {connectMode && !pendingConnect && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 mv-glass border-[var(--mv-primary)] px-4 py-2 text-xs text-white flex items-center gap-2.5 mv-fade-in">
-          <span className="w-2 h-2 rounded-full bg-[var(--mv-primary)] mv-pulse-dot" />
-          {connectSourceId ? (
-            <span>
-              Source locked:{' '}
-              <strong className="text-[var(--mv-primary)]">
-                {nodeMap.get(connectSourceId)?.label}
-              </strong>{' '}
-              — click any target node to link
-            </span>
-          ) : (
-            <span>Click the first item node you want to connect</span>
-          )}
-          <button
-            className="text-[var(--mv-text-muted)] hover:text-white ml-1"
-            onClick={() => {
-              setConnectMode(false);
-              setConnectSourceId(null);
-            }}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      )}
-
-      {/* INLINE LABEL PROMPT WHEN TWO NODES ARE CONNECTED */}
-      {pendingConnect && (
-        <form
-          onSubmit={confirmPendingConnect}
-          className="absolute top-16 left-1/2 -translate-x-1/2 z-30 mv-glass mv-matrix-rim p-3 flex items-center gap-2 shadow-2xl mv-fade-in"
+      {/* Main Readable Interactive Graph Canvas + Right Inspector */}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        <div
+          ref={containerRef}
+          onWheel={handleWheel}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={handlePointerUp}
+          className={`flex-1 relative overflow-hidden select-none ${
+            isPanning ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
         >
-          <Link2 size={14} className="text-[var(--mv-primary)] shrink-0" />
-          <span className="text-xs text-[var(--mv-text-muted)] whitespace-nowrap">
-            {nodeMap.get(pendingConnect.sourceId)?.label} →{' '}
-            {nodeMap.get(pendingConnect.targetId)?.label}
-          </span>
-          <input
-            className="mv-input py-1 px-2.5 text-xs w-44"
-            placeholder="Label (optional, e.g. Owner)"
-            value={pendingConnect.label}
-            onChange={(e) => setPendingConnect({ ...pendingConnect, label: e.target.value })}
-            autoFocus
-          />
-          <button type="submit" className="mv-btn mv-btn-primary py-1 px-3 text-xs">
-            Link
-          </button>
-          <button
-            type="button"
-            className="mv-btn mv-btn-ghost py-1 px-2 text-xs"
-            onClick={() => {
-              setPendingConnect(null);
-              setConnectSourceId(null);
-            }}
-          >
-            <X size={13} />
-          </button>
-        </form>
-      )}
-
-      {/* INFINITE INTERACTIVE CYBER CANVAS */}
-      <div
-        ref={containerRef}
-        className={`flex-1 w-full h-full relative select-none ${
-          isPanning ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
-        onWheel={handleWheel}
-        onPointerDown={handleCanvasPointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
-      >
-        {activeItems.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center p-8">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/12 text-[var(--mv-primary)] flex items-center justify-center mb-4">
-              <Network size={26} />
+          {nodes.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center p-6">
+              <div className="text-sm font-semibold text-white">No items match this view</div>
+              <div className="text-xs text-[var(--mv-text-muted)] mt-1">
+                Switch filter to All or add items to map how your vault connects.
+              </div>
             </div>
-            <div className="mv-font-display text-base font-bold text-white">
-              Your Intel Map is Ready
-            </div>
-            <p className="text-xs text-[var(--mv-text-muted)] max-w-sm mt-1">
-              Add People, Passwords, Notes, or Files to watch your encrypted knowledge network map
-              itself with live Matrix data streams.
-            </p>
-          </div>
-        ) : (
-          <svg
-            className="w-full h-full block"
-            onClick={() => {
-              if (!connectMode) setSelectedId(null);
-            }}
-          >
-            <defs>
-              <pattern
-                id="mvIntelDots"
-                width={32 * zoom}
-                height={32 * zoom}
-                patternUnits="userSpaceOnUse"
-                patternTransform={`translate(${pan.x}, ${pan.y})`}
-              >
-                <circle cx="1.5" cy="1.5" r="1" fill="rgba(16, 232, 122, 0.16)" />
-              </pattern>
-              <filter id="mvNodeGlow" x="-40%" y="-40%" width="180%" height="180%">
-                <feGaussianBlur stdDeviation="4" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
+          ) : (
+            <svg width="100%" height="100%" className="block">
+              <g transform={`translate(${canvasSize.w / 2 + pan.x}, ${canvasSize.h / 2 + pan.y}) scale(${zoom})`}>
+                {/* Crisp Connection Lines */}
+                {edges.map((edge) => {
+                  const a = nodeMap.get(edge.from);
+                  const b = nodeMap.get(edge.to);
+                  if (!a || !b) return null;
+                  const isLink = edge.kind === 'link';
+                  const isHighlighted =
+                    !connectedToSelected ||
+                    (connectedToSelected.has(edge.from) && connectedToSelected.has(edge.to));
 
-            {/* Infinite Matrix Dot Grid */}
-            <rect width="100%" height="100%" fill="url(#mvIntelDots)" />
+                  const mx = (a.x + b.x) / 2;
+                  const my = (a.y + b.y) / 2 - (isLink ? 26 : 0);
 
-            {/* World-space Camera Group */}
-            <g transform={`translate(${canvasSize.w / 2 + pan.x}, ${canvasSize.h / 2 + pan.y}) scale(${zoom})`}>
-              {/* Subtle Radar Concentric Rings */}
-              <circle cx="0" cy="0" r="140" fill="none" stroke="rgba(16,232,122,0.06)" strokeDasharray="4 6" />
-              <circle cx="0" cy="0" r="290" fill="none" stroke="rgba(16,232,122,0.05)" strokeDasharray="4 8" />
-              <circle cx="0" cy="0" r="460" fill="none" stroke="rgba(16,232,122,0.04)" />
-
-              {/* Curved Edges + Animated Matrix Data Pulses */}
-              {edges.map((e) => {
-                const a = nodeMap.get(e.from);
-                const b = nodeMap.get(e.to);
-                if (!a || !b) return null;
-                const hi = !selectedId || (connectedIds.has(e.from) && connectedIds.has(e.to));
-                const bend = e.kind === 'link' ? 0.16 : e.kind === 'tag' ? -0.14 : 0.06;
-                const { path, labelX, labelY } = buildCurve(a.x, a.y, b.x, b.y, bend);
-                const strokeColor =
-                  e.kind === 'link'
-                    ? '#10e87a'
-                    : e.kind === 'tag'
-                      ? '#38bdf8'
-                      : 'rgba(148, 163, 184, 0.35)';
-
-                return (
-                  <g key={e.id} opacity={hi ? (e.kind === 'link' ? 0.95 : 0.5) : 0.08}>
-                    <path
-                      id={`path-${e.id}`}
-                      d={path}
-                      fill="none"
-                      stroke={strokeColor}
-                      strokeWidth={e.kind === 'link' ? 2.2 : 1.15}
-                      strokeDasharray={e.kind === 'tag' ? '5 5' : undefined}
-                    />
-                    {showPulses && e.kind === 'link' && hi && (
-                      <circle r="3.2" fill="#86efac" filter="url(#mvNodeGlow)">
-                        <animateMotion dur="3.2s" repeatCount="indefinite" path={path} />
-                      </circle>
-                    )}
-                    {e.label && e.kind === 'link' && hi && (
-                      <g transform={`translate(${labelX}, ${labelY})`}>
-                        <rect
-                          x={-Math.min(72, e.label.length * 3.8 + 10)}
-                          y={-9}
-                          width={Math.min(144, e.label.length * 7.6 + 20)}
-                          height={18}
-                          rx={9}
-                          fill="#08130e"
-                          stroke="rgba(16,232,122,0.4)"
-                          strokeWidth="1"
-                        />
+                  return (
+                    <g key={edge.id} opacity={isHighlighted ? (isLink ? 0.95 : 0.35) : 0.08}>
+                      <path
+                        d={
+                          isLink
+                            ? `M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`
+                            : `M ${a.x} ${a.y + a.height / 2} L ${b.x} ${b.y - b.height / 2}`
+                        }
+                        fill="none"
+                        stroke={isLink ? '#10e87a' : '#7d9489'}
+                        strokeWidth={isLink ? 2 : 1.15}
+                        strokeDasharray={isLink ? undefined : '3 4'}
+                      />
+                      {isLink && edge.label && isHighlighted && (
                         <text
-                          y="3.5"
+                          x={mx}
+                          y={my - 4}
                           textAnchor="middle"
                           fill="#a7f3d0"
-                          fontSize="9.5"
+                          fontSize="10"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {e.label.length > 18 ? `${e.label.slice(0, 17)}…` : e.label}
+                          {edge.label}
                         </text>
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
+                      )}
+                    </g>
+                  );
+                })}
 
-              {/* Nodes */}
-              {nodes.map((n) => {
-                const isSelected = n.id === selectedId || n.id === connectSourceId;
-                const isNeighbor = !selectedId || connectedIds.has(n.id);
-                const radius = n.nodeType === 'folder' ? 20 : n.nodeType === 'person' ? 16 : 13;
+                {/* High-Contrast Readable Pill Cards */}
+                {nodes.map((node) => {
+                  const isSel = selectedId === node.id;
+                  const isConnSrc = connectSourceId === node.id;
+                  const dimmed = connectedToSelected && !connectedToSelected.has(node.id);
+                  const x0 = node.x - node.width / 2;
+                  const y0 = node.y - node.height / 2;
 
-                return (
-                  <g
-                    key={n.id}
-                    transform={`translate(${n.x}, ${n.y})`}
-                    opacity={isNeighbor ? 1 : 0.18}
-                    className="cursor-pointer"
-                    onPointerDown={(ev) => {
-                      ev.stopPropagation();
-                      dragStateRef.current = {
-                        type: 'node',
-                        nodeId: n.id,
-                        startX: ev.clientX,
-                        startY: ev.clientY,
-                        origX: n.x,
-                        origY: n.y,
-                      };
-                    }}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      handleNodeClick(n);
-                    }}
-                    onDoubleClick={(ev) => {
-                      ev.stopPropagation();
-                      if (n.item) onOpenItem(n.item);
-                    }}
-                  >
-                    {/* Halo Ring */}
-                    {isSelected && (
-                      <circle
-                        r={radius + 8}
-                        fill="none"
-                        stroke={n.color}
-                        strokeWidth="1.5"
-                        opacity="0.7"
-                        filter="url(#mvNodeGlow)"
-                      />
-                    )}
-
-                    {/* Node Body */}
-                    {n.nodeType === 'folder' ? (
+                  return (
+                    <g
+                      key={node.id}
+                      transform={`translate(${x0}, ${y0})`}
+                      opacity={dimmed ? 0.24 : 1}
+                      style={{ cursor: 'pointer', transition: 'opacity 140ms ease' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        dragRef.current = {
+                          type: 'node',
+                          id: node.id,
+                          sx: e.clientX,
+                          sy: e.clientY,
+                          ox: node.x,
+                          oy: node.y,
+                        };
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleNodeClick(node);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        if (node.item) onOpenItem(node.item);
+                      }}
+                    >
                       <rect
-                        x={-radius}
-                        y={-radius}
-                        width={radius * 2}
-                        height={radius * 2}
-                        rx={11}
-                        fill="#0a1611"
-                        stroke={isSelected ? '#ffffff' : n.color}
-                        strokeWidth={isSelected ? 2.5 : 1.75}
+                        width={node.width}
+                        height={node.height}
+                        rx={10}
+                        fill={node.nodeType === 'folder' ? '#0d1914' : '#0a100e'}
+                        stroke={isSel || isConnSrc ? node.color : 'rgba(255,255,255,0.12)'}
+                        strokeWidth={isSel || isConnSrc ? 1.8 : 1}
                       />
-                    ) : (
-                      <circle
-                        r={radius}
-                        fill="#09130f"
-                        stroke={isSelected ? '#ffffff' : n.color}
-                        strokeWidth={isSelected ? 2.5 : 1.75}
+                      {/* Colored left intent bar */}
+                      <rect
+                        x={0}
+                        y={6}
+                        width={3.5}
+                        height={node.height - 12}
+                        rx={2}
+                        fill={node.color}
                       />
-                    )}
-
-                    {/* Inner Matrix Core */}
-                    <circle r={radius * 0.44} fill={n.color} opacity={0.9} />
-
-                    {/* Label Pill Backdrop so text never collides */}
-                    {(() => {
-                      const text = n.label.length > 18 ? `${n.label.slice(0, 17)}…` : n.label;
-                      const pillW = Math.max(54, text.length * 6.8 + 16);
-                      return (
-                        <g transform={`translate(0, ${radius + 17})`}>
-                          <rect
-                            x={-pillW / 2}
-                            y={-10}
-                            width={pillW}
-                            height={18}
-                            rx={9}
-                            fill="rgba(6, 12, 9, 0.88)"
-                            stroke={isSelected ? n.color : 'rgba(255,255,255,0.09)'}
-                            strokeWidth="1"
-                          />
-                          <text
-                            y="2.5"
-                            textAnchor="middle"
-                            fill={isSelected ? '#ffffff' : '#d1e5db'}
-                            fontSize="10.5"
-                            fontWeight={isSelected ? 600 : 500}
-                            fontFamily="Inter, system-ui, sans-serif"
-                          >
-                            {text}
-                          </text>
-                        </g>
-                      );
-                    })()}
-                  </g>
-                );
-              })}
-            </g>
-          </svg>
-        )}
-      </div>
-
-      {/* BOTTOM-LEFT CAMERA CONTROLS & LEGEND */}
-      <div className="absolute bottom-4 left-4 z-20 flex items-center gap-2">
-        <div className="mv-glass p-1 flex items-center gap-0.5">
-          <button
-            className="mv-btn mv-btn-ghost p-1.5"
-            onClick={() => setZoom((z) => Math.max(0.25, Number((z * 0.85).toFixed(2))))}
-            title="Zoom out"
-          >
-            <ZoomOut size={14} />
-          </button>
-          <span className="text-[11px] font-mono text-[var(--mv-text-muted)] w-11 text-center">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            className="mv-btn mv-btn-ghost p-1.5"
-            onClick={() => setZoom((z) => Math.min(2.5, Number((z * 1.18).toFixed(2))))}
-            title="Zoom in"
-          >
-            <ZoomIn size={14} />
-          </button>
-          <div className="w-px h-4 bg-white/10 mx-0.5" />
-          <button className="mv-btn mv-btn-ghost p-1.5" onClick={fitToScreen} title="Fit to screen">
-            <Maximize2 size={14} />
-          </button>
-          <button
-            className="mv-btn mv-btn-ghost p-1.5"
-            onClick={() => {
-              retroSfx.click();
-              setOverrides({});
-              setPan({ x: 0, y: 0 });
-              setZoom(1);
-            }}
-            title="Reset layout"
-          >
-            <RotateCcw size={14} />
-          </button>
-        </div>
-
-        <div className="hidden md:flex mv-glass px-3 py-1.5 items-center gap-3 text-[11px] text-[var(--mv-text-muted)]">
-          <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#10e87a]" /> Folders
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#38bdf8]" /> People
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#f59e0b]" /> Passwords
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#2dd4bf]" /> Files &amp; Notes
-          </span>
-        </div>
-      </div>
-
-      {/* FLOATING GLASS NODE INSPECTOR */}
-      {selectedNode && (
-        <aside className="absolute top-16 right-4 bottom-4 w-[300px] z-20 mv-glass mv-matrix-rim p-4 flex flex-col gap-3.5 overflow-auto mv-fade-in">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-                style={{
-                  backgroundColor: `color-mix(in srgb, ${selectedNode.color} 18%, transparent)`,
-                  color: selectedNode.color,
-                }}
-              >
-                {selectedNode.nodeType === 'folder' ? (
-                  <FolderIcon size={17} />
-                ) : selectedNode.nodeType === 'person' ? (
-                  <Users size={17} />
-                ) : selectedNode.nodeType === 'password' ? (
-                  <KeyRound size={17} />
-                ) : (
-                  <Crosshair size={17} />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-[10px] uppercase tracking-wider font-mono text-[var(--mv-text-muted)]">
-                  {selectedNode.nodeType}
-                </div>
-                <div className="text-sm font-semibold text-white truncate">{selectedNode.label}</div>
-              </div>
-            </div>
-            <button
-              className="p-1 rounded-lg text-[var(--mv-text-muted)] hover:text-white hover:bg-white/10"
-              onClick={() => setSelectedId(null)}
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          {selectedNode.sublabel && (
-            <div className="text-xs text-[var(--mv-text-muted)]">{selectedNode.sublabel}</div>
+                      <text
+                        x={14}
+                        y={node.nodeType === 'folder' ? 18 : 19}
+                        fill="#ffffff"
+                        fontSize="12"
+                        fontWeight="600"
+                        fontFamily="Inter, system-ui, sans-serif"
+                      >
+                        {truncateText(node.label, 20)}
+                      </text>
+                      <text
+                        x={14}
+                        y={node.nodeType === 'folder' ? 33 : 35}
+                        fill="#8ea59b"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {truncateText(node.sublabel, 22)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            </svg>
           )}
 
-          {selectedNode.item && (
-            <>
+          {/* Subtle Bottom Legend */}
+          <div className="absolute bottom-3 left-4 pointer-events-none flex items-center gap-3 px-3 py-1.5 rounded-lg bg-black/70 border border-white/[0.08] text-[10.5px] text-[var(--mv-text-muted)]">
+            <span>Drag cards to arrange</span>
+            <span>·</span>
+            <span>Click to focus links</span>
+            <span>·</span>
+            <span>Double-click to open</span>
+          </div>
+        </div>
+
+        {/* Clean Right Inspector Drawer (only when a card is selected!) */}
+        {selectedNode && (
+          <aside className="w-72 shrink-0 border-l border-white/[0.08] bg-[color-mix(in_srgb,var(--mv-bg-panel)_96%,black)] p-4 flex flex-col gap-4 overflow-auto mv-fade-in">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border border-white/10"
+                  style={{ color: selectedNode.color, backgroundColor: `${selectedNode.color}1a` }}
+                >
+                  {renderNodeTypeIcon(selectedNode.nodeType)}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white truncate">
+                    {selectedNode.label}
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--mv-text-muted)] truncate">
+                    {selectedNode.sublabel}
+                  </div>
+                </div>
+              </div>
               <button
-                className="mv-btn mv-btn-primary w-full py-2 text-xs"
-                onClick={() => onOpenItem(selectedNode.item!)}
+                type="button"
+                onClick={() => setSelectedId(null)}
+                className="p-1 rounded text-[var(--mv-text-muted)] hover:text-white"
               >
-                <ExternalLink size={14} /> Open in Viewer
+                <X size={14} />
               </button>
+            </div>
 
-              {selectedNode.item.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedNode.item.tags.map((t) => (
-                    <span
-                      key={t}
-                      className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[var(--mv-text-muted)]"
+            {selectedNode.item && (
+              <>
+                <button
+                  type="button"
+                  className="mv-btn mv-btn-primary w-full py-2 text-xs"
+                  onClick={() => onOpenItem(selectedNode.item!)}
+                >
+                  <ExternalLink size={13} /> Open Item
+                </button>
+
+                <div className="space-y-2 pt-2 border-t border-white/[0.07]">
+                  <div className="text-[11px] font-semibold text-white flex items-center gap-1.5">
+                    <Link2 size={12} className="text-[var(--mv-primary)]" />
+                    Direct Links ({directLinksOfSelected.length})
+                  </div>
+
+                  {directLinksOfSelected.map(({ edge, peer }) => (
+                    <div
+                      key={edge.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-black/40 px-2.5 py-2 text-xs"
                     >
-                      #{t}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* Direct Links Section */}
-              <div className="border-t border-[var(--mv-border)] pt-3 space-y-2.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)] flex items-center justify-between">
-                  <span>Direct Links</span>
-                  <span className="font-mono text-[var(--mv-primary)]">
-                    {explicitLinksForSelected.length}
-                  </span>
-                </div>
-
-                <div className="space-y-1.5">
-                  <select
-                    className="mv-input w-full py-1.5 text-xs"
-                    value={connectTargetId}
-                    onChange={(e) => setConnectTargetId(e.target.value)}
-                  >
-                    <option value="">Link to another item...</option>
-                    {activeItems
-                      .filter(
-                        (c) =>
-                          c.id !== selectedNode.item!.id &&
-                          !explicitLinksForSelected.some((e) => e.item.id === c.id)
-                      )
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.title} ({c.kind})
-                        </option>
-                      ))}
-                  </select>
-                  {connectTargetId && (
-                    <div className="flex gap-1.5">
-                      <input
-                        className="mv-input flex-1 py-1.5 text-xs"
-                        placeholder="Relation label (optional)"
-                        value={connectTargetLabel}
-                        onChange={(e) => setConnectTargetLabel(e.target.value)}
-                      />
                       <button
-                        className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
-                        onClick={() => {
-                          retroSfx.clipSnap();
-                          onLinkItems(
-                            selectedNode.item!.id,
-                            connectTargetId,
-                            connectTargetLabel.trim() || undefined
-                          );
-                          setConnectTargetId('');
-                          setConnectTargetLabel('');
-                        }}
+                        type="button"
+                        className="text-left min-w-0 flex-1 text-white hover:text-[var(--mv-primary-bright)] truncate"
+                        onClick={() => setSelectedId(peer!.id)}
                       >
-                        Link
+                        {peer!.label}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUnlinkItems(selectedNode.item!.id, peer!.item!.id)}
+                        className="p-1 text-[var(--mv-text-muted)] hover:text-rose-400"
+                        title="Remove link"
+                      >
+                        <Unlink size={12} />
                       </button>
                     </div>
-                  )}
-                </div>
+                  ))}
 
-                <div className="space-y-1.5">
-                  {explicitLinksForSelected.length === 0 ? (
-                    <div className="text-xs text-[var(--mv-text-muted)] py-2">
-                      No direct links yet. Use Connect Mode or pick an item above.
-                    </div>
-                  ) : (
-                    explicitLinksForSelected.map(({ item: li, label }) => (
-                      <div
-                        key={li.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-black/35 border border-white/10"
-                      >
+                  <div className="space-y-1.5 pt-1">
+                    <select
+                      className="mv-input w-full text-xs"
+                      value={connectTargetId}
+                      onChange={(e) => setConnectTargetId(e.target.value)}
+                    >
+                      <option value="">Link to another item...</option>
+                      {activeItems
+                        .filter((i) => i.id !== selectedNode.item!.id)
+                        .map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {i.title} ({i.kind})
+                          </option>
+                        ))}
+                    </select>
+                    {connectTargetId && (
+                      <div className="flex gap-1.5">
+                        <input
+                          className="mv-input flex-1 text-xs"
+                          placeholder="Label (optional)"
+                          value={connectTargetLabel}
+                          onChange={(e) => setConnectTargetLabel(e.target.value)}
+                        />
                         <button
-                          className="min-w-0 text-left flex-1 group"
+                          type="button"
+                          className="mv-btn mv-btn-primary py-1 px-2.5 text-xs"
                           onClick={() => {
-                            const targetNode = nodeMap.get(li.id);
-                            if (targetNode) flyToNode(targetNode);
+                            onLinkItems(
+                              selectedNode.item!.id,
+                              connectTargetId,
+                              connectTargetLabel.trim() || undefined
+                            );
+                            retroSfx.success();
+                            setConnectTargetId('');
+                            setConnectTargetLabel('');
                           }}
                         >
-                          <div className="text-xs font-medium text-white truncate group-hover:text-[var(--mv-primary)]">
-                            {li.title}
-                          </div>
-                          {label && (
-                            <div className="text-[10px] font-mono text-[var(--mv-primary)] truncate">
-                              {label}
-                            </div>
-                          )}
-                        </button>
-                        <button
-                          className="p-1 rounded-md text-[var(--mv-text-muted)] hover:text-rose-400 hover:bg-rose-500/10 shrink-0"
-                          onClick={() => onUnlinkItems(selectedNode.item!.id, li.id)}
-                          title="Remove link"
-                        >
-                          <Unlink size={13} />
+                          Link
                         </button>
                       </div>
-                    ))
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
-            </>
-          )}
-        </aside>
-      )}
+              </>
+            )}
+          </aside>
+        )}
+      </div>
     </div>
   );
 };

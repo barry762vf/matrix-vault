@@ -134,12 +134,14 @@ class MvAutofillService : AutofillService() {
             @Suppress("DEPRECATION")
             val dsBuilder = Dataset.Builder(presentation)
             var hasField = false
+            @Suppress("DEPRECATION")
             parsed.usernameId?.let { uid ->
                 if (entry.username.isNotBlank()) {
                     dsBuilder.setValue(uid, AutofillValue.forText(entry.username))
                     hasField = true
                 }
             }
+            @Suppress("DEPRECATION")
             parsed.passwordId?.let { pid ->
                 if (entry.password.isNotBlank()) {
                     dsBuilder.setValue(pid, AutofillValue.forText(entry.password))

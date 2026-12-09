@@ -1,14 +1,23 @@
 package com.mv.vault.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.slideInVertically
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -77,6 +86,7 @@ object MobileThumbCache {
 enum class MvTab(val label: String) {
     OVERVIEW("Vault"),
     PASSWORDS("Passwords"),
+    FINANCE("Money"),
     PEOPLE("People"),
     NOTES("Notes"),
     INTEL("Map"),
@@ -140,6 +150,10 @@ fun MvMobileApp(
     var pendingMvDropFileJson by remember { mutableStateOf<String?>(null) }
 
     val appContext = LocalContext.current
+    val uiPrefs = remember(appContext) { appContext.getSharedPreferences("mv_ui_prefs", Context.MODE_PRIVATE) }
+    var autoCheckUpdates by remember { mutableStateOf(uiPrefs.getBoolean("auto_check_updates", true)) }
+    var updateNotificationsEnabled by remember { mutableStateOf(uiPrefs.getBoolean("update_notifications_enabled", true)) }
+    var availableUpdateVersion by remember { mutableStateOf<String?>(null) }
     var trustedPeers by remember { mutableStateOf(TrustedPeerStore.list(appContext)) }
 
     // MV Drop reactive state
@@ -184,15 +198,46 @@ fun MvMobileApp(
         MvAutofillVaultCache.updateFromManifest(next)
     }
 
-    // Sync Autofill RAM cache + auto-show Android Patch Notes once after installing an update
+    // Sync Autofill RAM cache, auto-show Android Patch Notes once, & auto-check GitHub Releases on first open
     LaunchedEffect(manifest != null) {
         MvAutofillVaultCache.updateFromManifest(manifest)
         if (manifest != null) {
-            val prefs = appContext.getSharedPreferences("mv_ui_prefs", Context.MODE_PRIVATE)
-            val seen = prefs.getString("last_seen_patch_notes_android", null)
+            val seen = uiPrefs.getString("last_seen_patch_notes_android", null)
             if (seen != GitHubUpdater.CURRENT_VERSION) {
                 patchNotesAutoOpened = true
                 showPatchNotesModal = true
+            }
+            if (autoCheckUpdates) {
+                try {
+                    val upd = GitHubUpdater.checkLatestRelease(appContext)
+                    if (upd.updateAvailable) {
+                        availableUpdateVersion = upd.latestVersion
+                        showToast("MV Mobile v${upd.latestVersion} ready — open Settings to update")
+                        val canNotify = updateNotificationsEnabled && (
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                            )
+                        if (canNotify) {
+                            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            val chId = "mv_updates"
+                            nm.createNotificationChannel(
+                                NotificationChannel(chId, "MV Updates", NotificationManager.IMPORTANCE_DEFAULT)
+                            )
+                            val body = if (upd.deltaPatchUrl != null && upd.deltaPatchSize > 0L) {
+                                "Smart Delta (${"%.1f".format(upd.deltaPatchSize / 1048576.0)} MB) ready in Settings."
+                            } else {
+                                "Tap Settings inside MV Vault to install v${upd.latestVersion}."
+                            }
+                            val notif = NotificationCompat.Builder(appContext, chId)
+                                .setSmallIcon(R.drawable.mv_logo)
+                                .setContentTitle("MV Vault v${upd.latestVersion} Available")
+                                .setContentText(body)
+                                .setAutoCancel(true)
+                                .build()
+                            nm.notify(1601, notif)
+                        }
+                    }
+                } catch (_: Exception) {}
             }
         }
     }
@@ -546,6 +591,25 @@ fun MvMobileApp(
                                                 )
                                             }
                                         }
+                                        if (availableUpdateVersion != null) {
+                                            Surface(
+                                                color = palette.primary.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
+                                                modifier = Modifier
+                                                    .padding(end = 4.dp)
+                                                    .clickable { showSettingsModal = true }
+                                            ) {
+                                                Text(
+                                                    "v$availableUpdateVersion",
+                                                    color = palette.primaryBright,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
                                         val trashedCount = currentManifest.items.count { it.deletedAt != null }
                                         if (trashedCount > 0) {
                                             IconButton(onClick = { showTrashModal = true }) {
@@ -603,7 +667,7 @@ fun MvMobileApp(
                                     tonalElevation = 0.dp
                                 ) {
                                     phoneTabs.forEach { t ->
-                                        val isSelected = activeTab == t || (t == MvTab.OVERVIEW && activeTab == MvTab.INTEL)
+                                        val isSelected = activeTab == t || (t == MvTab.OVERVIEW && (activeTab == MvTab.INTEL || activeTab == MvTab.FINANCE))
                                         NavigationBarItem(
                                             selected = isSelected,
                                             onClick = { activeTab = t; activeFolderId = null; starredOnly = false },
@@ -634,7 +698,7 @@ fun MvMobileApp(
                         Box(modifier = Modifier.fillMaxSize().padding(pad)) {
                             AnimatedContent(
                                 targetState = activeTab,
-                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                                transitionSpec = { (fadeIn(tween(210)) + slideInVertically(tween(210)) { 18 }) togetherWith fadeOut(tween(120)) },
                                 label = "tabTransition"
                             ) { tab ->
                                 when (tab) {
@@ -666,9 +730,11 @@ fun MvMobileApp(
                                         onImportFile = onPickFileToImport,
                                         onOpenDrop = { activeTab = MvTab.DROP },
                                         onOpenIntelMap = { activeTab = MvTab.INTEL },
+                                        onOpenFinance = { activeTab = MvTab.FINANCE },
                                         onOpenItem = { it ->
                                             if (it.kind == "file") viewerItem = it
                                             else if (it.kind == "password") activeTab = MvTab.PASSWORDS
+                                            else if (it.kind == "finance") activeTab = MvTab.FINANCE
                                             else if (it.kind == "person") activeTab = MvTab.PEOPLE
                                             else if (it.kind == "note") activeTab = MvTab.NOTES
                                         },
@@ -710,6 +776,26 @@ fun MvMobileApp(
                                                 if (it.id == id) it.copy(deletedAt = now, updatedAt = now) else it
                                             }))
                                             showToast("Moved password to Trash")
+                                        }
+                                    )
+                                    MvTab.FINANCE -> FinanceWorkspaceMobile(
+                                        items = currentManifest.items.filter { it.deletedAt == null && it.kind == "finance" && it.finance != null },
+                                        palette = palette,
+                                        onCreateItem = { newItem ->
+                                            persist(currentManifest.copy(items = listOf(newItem) + currentManifest.items))
+                                            showToast("Saved \"${newItem.title}\"")
+                                        },
+                                        onUpdateItem = { updated ->
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == updated.id) updated else it
+                                            }))
+                                        },
+                                        onDeleteItem = { id ->
+                                            val now = Instant.now().toString()
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == id) it.copy(deletedAt = now, updatedAt = now) else it
+                                            }))
+                                            showToast("Moved entry to Trash")
                                         }
                                     )
                                     MvTab.PEOPLE -> PeopleWorkspaceMobile(
@@ -1424,6 +1510,16 @@ fun MvMobileApp(
                     onChangeInactivityTimeout = onChangeInactivityTimeout,
                     onToggleAutoPromptBiometric = onToggleAutoPromptBiometric,
                     onToggleBiometricUnlock = onToggleBiometricUnlock,
+                    autoCheckUpdates = autoCheckUpdates,
+                    updateNotificationsEnabled = updateNotificationsEnabled,
+                    onToggleAutoCheckUpdates = { next ->
+                        autoCheckUpdates = next
+                        uiPrefs.edit().putBoolean("auto_check_updates", next).apply()
+                    },
+                    onToggleUpdateNotifications = { next ->
+                        updateNotificationsEnabled = next
+                        uiPrefs.edit().putBoolean("update_notifications_enabled", next).apply()
+                    },
                     onToast = { showToast(it) },
                     onOpenUrl = onOpenUrl,
                     onInstallApkFile = onInstallApkFile,
@@ -1466,6 +1562,7 @@ fun MvMobileApp(
 private fun tabIcon(t: MvTab) = when (t) {
     MvTab.OVERVIEW -> Icons.Default.Home
     MvTab.PASSWORDS -> Icons.Default.Key
+    MvTab.FINANCE -> Icons.Default.AccountBalanceWallet
     MvTab.PEOPLE -> Icons.Default.People
     MvTab.NOTES -> Icons.Default.Description
     MvTab.INTEL -> Icons.Default.Hub
@@ -1660,6 +1757,7 @@ private fun OverviewWorkspaceMobile(
     onImportFile: () -> Unit,
     onOpenDrop: () -> Unit,
     onOpenIntelMap: () -> Unit,
+    onOpenFinance: () -> Unit,
     onOpenItem: (MvItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onRenameItem: (MvItem) -> Unit,
@@ -1746,19 +1844,31 @@ private fun OverviewWorkspaceMobile(
                             fontSize = 12.5.sp,
                             fontFamily = FontFamily.Monospace
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = starredOnly,
-                                onClick = onToggleStarredFilter,
-                                label = { Text("Starred", fontSize = 12.sp) },
-                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                            )
-                            FilterChip(
-                                selected = false,
-                                onClick = onOpenIntelMap,
-                                label = { Text("Map", fontSize = 12.sp) },
-                                leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                            )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenFinance,
+                                    label = { Text("Money", fontSize = 12.sp) },
+                                    leadingIcon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = starredOnly,
+                                    onClick = onToggleStarredFilter,
+                                    label = { Text("Starred", fontSize = 12.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenIntelMap,
+                                    label = { Text("Map", fontSize = 12.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                )
+                            }
                         }
                     }
                 }
@@ -2168,6 +2278,10 @@ private fun SettingsAndUpdaterDialog(
     onChangeInactivityTimeout: (Int) -> Unit,
     onToggleAutoPromptBiometric: (Boolean) -> Unit,
     onToggleBiometricUnlock: (Boolean, (Boolean, String) -> Unit) -> Unit,
+    autoCheckUpdates: Boolean,
+    updateNotificationsEnabled: Boolean,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onToggleUpdateNotifications: (Boolean) -> Unit,
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onInstallApkFile: (java.io.File) -> Unit,
@@ -2306,26 +2420,63 @@ private fun SettingsAndUpdaterDialog(
                     }
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    OutlinedButton(
-                        onClick = {
-                            try {
-                                val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                                onToast("Open Android Settings > Passwords & Autofill > select MV Vault")
-                            }
-                        },
-                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
-                    ) {
-                        Icon(Icons.Default.Key, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Enable Android System Autofill", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                val notifPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        onToggleUpdateNotifications(true)
+                        onToast("Update notifications enabled")
+                    } else {
+                        onToggleUpdateNotifications(false)
+                        onToast("Notification permission declined")
                     }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Auto-Check Updates on Open", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text("Checks GitHub Releases tag automatically when unlocked", color = palette.muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = autoCheckUpdates, onCheckedChange = onToggleAutoCheckUpdates)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Update Notifications", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text("Notify when a new MV Mobile update is available", color = palette.muted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = updateNotificationsEnabled,
+                        onCheckedChange = { want ->
+                            if (want && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onToggleUpdateNotifications(want)
+                            }
+                        }
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            onToast("Open Android Settings > Passwords & Autofill > select MV Vault")
+                        }
+                    },
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                ) {
+                    Icon(Icons.Default.Key, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Enable Android System Autofill", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 // Cryptographic Vault Integrity Audit

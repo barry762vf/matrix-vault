@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
 import {
+  ArrowDownLeft,
+  Bell,
   CheckCircle2,
+  Coins,
   Compass,
   Cpu,
-  Download,
+  ExternalLink,
   KeyRound,
-  Lock,
-  Search,
-  ShieldCheck,
-  Smartphone,
+  Network,
   Sparkles,
+  Volume2,
   X,
 } from 'lucide-react';
 import { MV_CURRENT_VERSION } from '../../shared/updater';
@@ -28,187 +29,238 @@ interface PcFeatureGuide {
   mockup: React.ReactNode;
 }
 
-const QuickPinMockup: React.FC = () => (
-  <div className="rounded-xl border border-white/[0.09] bg-[#060b09] p-3.5 space-y-2.5 select-none">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="inline-flex items-center gap-1.5 text-white font-semibold">
-        <Lock size={12} className="text-[var(--mv-primary)]" />
-        Quick-Unlock PIN
-      </span>
-      <span className="text-[10px] font-mono text-[var(--mv-primary-bright)] px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)]">
-        DPAPI SEALED
-      </span>
+/** Realistic miniature MV Desktop window chrome wrapper for crisp semi-photo previews */
+const MiniWindowFrame: React.FC<{ title: string; badge?: string; children: React.ReactNode }> = ({
+  title,
+  badge,
+  children,
+}) => (
+  <div className="rounded-xl border border-white/[0.11] bg-[#050908] overflow-hidden shadow-lg select-none">
+    <div className="px-3 py-1.5 bg-white/[0.03] border-b border-white/[0.07] flex items-center justify-between">
+      <div className="flex items-center gap-1.5">
+        <span className="w-2 h-2 rounded-full bg-white/15" />
+        <span className="w-2 h-2 rounded-full bg-white/15" />
+        <span className="w-2 h-2 rounded-full bg-[var(--mv-primary)]/70" />
+        <span className="ml-1.5 text-[10px] font-mono text-[var(--mv-text-muted)]">{title}</span>
+      </div>
+      {badge && (
+        <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] text-[var(--mv-primary-bright)]">
+          {badge}
+        </span>
+      )}
     </div>
-    <div className="rounded-lg border border-[var(--mv-primary)]/45 bg-black/60 py-2 text-center font-mono text-sm tracking-[0.45em] text-white">
-      ••••••
-    </div>
-    <div className="flex items-center justify-between text-[10px] text-[var(--mv-text-muted)]">
-      <span>Bound to Windows account</span>
-      <span className="text-[var(--mv-primary)] font-mono">0.2s unlock</span>
-    </div>
+    <div className="p-3">{children}</div>
   </div>
 );
 
-const GlobalShortcutMockup: React.FC = () => (
-  <div className="rounded-xl border border-white/[0.09] bg-[#060b09] p-3.5 space-y-2.5 select-none">
-    <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--mv-primary)]/45 bg-black/70 px-2.5 py-1.5">
-      <div className="flex items-center gap-2 text-xs text-white">
-        <Search size={12} className="text-[var(--mv-primary)]" />
-        <span>github</span>
-        <span className="w-px h-3.5 bg-[var(--mv-primary)] animate-pulse" />
-      </div>
-      <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-white/15 bg-white/5 text-[var(--mv-text-muted)]">
-        Ctrl+Shift+Space
-      </kbd>
-    </div>
-    <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-[11px]">
-      <span className="inline-flex items-center gap-1.5 text-white font-medium">
-        <KeyRound size={11} className="text-amber-400" />
-        GitHub · Personal
-      </span>
-      <span className="text-[10px] font-mono text-emerald-300">Enter to open</span>
-    </div>
-  </div>
-);
-
-const TrustedSyncMockup: React.FC = () => (
-  <div className="rounded-xl border border-white/[0.09] bg-[#060b09] p-3.5 space-y-2.5 select-none">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="inline-flex items-center gap-1.5 text-white font-semibold">
-        <ShieldCheck size={12} className="text-[var(--mv-primary)]" />
-        Trusted Devices
-      </span>
-      <span className="text-[10px] text-[var(--mv-text-muted)]">No QR needed</span>
-    </div>
-    <div className="flex items-center gap-2">
-      <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--mv-primary)]/50 bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] px-2.5 py-1.5 text-xs font-medium text-white">
-        <Smartphone size={12} className="text-[var(--mv-primary)]" />
-        Honor Phone
-      </div>
-      <div className="inline-flex items-center gap-1 text-[10.5px] font-mono text-emerald-300">
-        <CheckCircle2 size={11} /> 1-Tap E2EE
-      </div>
-    </div>
-  </div>
-);
-
-const IdlePerformanceMockup: React.FC = () => (
-  <div className="rounded-xl border border-white/[0.09] bg-[#060b09] p-3.5 space-y-2 select-none">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="inline-flex items-center gap-1.5 text-white font-semibold">
-        <Cpu size={12} className="text-sky-400" />
-        Background Engine
-      </span>
-      <span className="text-[10px] font-mono text-emerald-300 tabular-nums">0.0% IDLE CPU</span>
-    </div>
-    <div className="grid grid-cols-2 gap-2 text-[10.5px] font-mono">
-      <div className="rounded-lg bg-black/55 border border-white/[0.07] px-2.5 py-1.5">
-        <div className="text-[var(--mv-text-muted)]">Window Unfocused</div>
-        <div className="text-white font-semibold mt-0.5">Rain Paused</div>
-      </div>
-      <div className="rounded-lg bg-black/55 border border-white/[0.07] px-2.5 py-1.5">
-        <div className="text-[var(--mv-text-muted)]">Max Sync File</div>
-        <div className="text-[var(--mv-primary-bright)] font-semibold mt-0.5 tabular-nums">100 MB Fast</div>
-      </div>
-    </div>
-  </div>
-);
-
-const UpdatesDeltaMockup: React.FC = () => (
-  <div className="rounded-xl border border-white/[0.09] bg-[#060b09] p-3.5 space-y-2 select-none">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="text-white font-semibold">Updates</span>
-      <span className="font-mono text-[10px] text-[var(--mv-primary-bright)] tabular-nums">
-        v{MV_CURRENT_VERSION}
-      </span>
-    </div>
-    <div className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-black/55 px-2.5 py-2">
-      <div>
-        <div className="text-[11px] font-semibold text-white">Smart Delta Patch</div>
-        <div className="text-[10px] font-mono text-[var(--mv-text-muted)] tabular-nums">
-          ~2.4 MB vs 87 MB full
+const MoneyDebtMockup: React.FC = () => (
+  <MiniWindowFrame title="MV · Money & Debt" badge="SYNCED">
+    <div className="space-y-2">
+      <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
+        <div className="rounded-lg bg-black/60 border border-white/[0.07] px-2 py-1.5">
+          <div className="text-[var(--mv-text-muted)]">OWES ME</div>
+          <div className="text-emerald-400 font-bold">+450 USD</div>
+        </div>
+        <div className="rounded-lg bg-black/60 border border-white/[0.07] px-2 py-1.5">
+          <div className="text-[var(--mv-text-muted)]">I OWE</div>
+          <div className="text-rose-400 font-bold">-120 USD</div>
+        </div>
+        <div className="rounded-lg bg-black/60 border border-white/[0.07] px-2 py-1.5">
+          <div className="text-[var(--mv-text-muted)]">NET</div>
+          <div className="text-white font-bold">+330 USD</div>
         </div>
       </div>
-      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--mv-primary)] text-[#04120a] px-2 py-1 text-[10px] font-bold">
-        <Download size={10} /> Update
-      </span>
+      <div className="flex items-center justify-between rounded-lg bg-[#0c1411] border border-white/[0.08] px-2.5 py-1.5 text-[11px]">
+        <span className="inline-flex items-center gap-1.5 text-white font-medium">
+          <ArrowDownLeft size={12} className="text-emerald-400" /> Omar · Laptop Split
+        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="font-mono text-emerald-400 font-semibold">+200 USD</span>
+          <span className="px-1.5 py-0.5 rounded bg-[var(--mv-primary)] text-[#04120a] text-[9.5px] font-bold">
+            Settled
+          </span>
+        </div>
+      </div>
     </div>
-  </div>
+  </MiniWindowFrame>
 );
 
-const WINDOWS_V150_GUIDES: PcFeatureGuide[] = [
+const LoginAssistMockup: React.FC = () => (
+  <MiniWindowFrame title="Passwords · Instagram" badge="SAFE LOGIN">
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center">
+            <KeyRound size={13} />
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-white">Instagram</div>
+            <div className="text-[10px] text-[var(--mv-text-muted)]">@alex.studio</div>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--mv-primary)] text-[#04120a] text-[10px] font-bold">
+          <ExternalLink size={10} /> Open &amp; Login
+        </span>
+      </div>
+      <div className="flex items-center gap-1.5 pt-1 border-t border-white/[0.07] text-[10px]">
+        <span className="px-2 py-0.5 rounded bg-white/[0.07] text-white">1. Copy User</span>
+        <span className="px-2 py-0.5 rounded bg-[color-mix(in_srgb,var(--mv-primary)_20%,transparent)] text-[var(--mv-primary-bright)] font-semibold">
+          2. Copy Password
+        </span>
+        <span className="px-2 py-0.5 rounded bg-white/[0.07] text-white">3. 2FA</span>
+      </div>
+    </div>
+  </MiniWindowFrame>
+);
+
+const ReadableIntelMapMockup: React.FC = () => (
+  <MiniWindowFrame title="Intel Map · Structured Graph" badge="READABLE">
+    <div className="relative py-1">
+      <div className="grid grid-cols-2 gap-3 items-center">
+        <div className="rounded-lg border-l-[3px] border-l-amber-400 border border-white/[0.12] bg-[#0b1210] px-2.5 py-1.5">
+          <div className="text-[11px] font-semibold text-white">GitHub</div>
+          <div className="text-[9.5px] font-mono text-[var(--mv-text-muted)]">dev@mail.com</div>
+        </div>
+        <div className="rounded-lg border-l-[3px] border-l-emerald-400 border border-emerald-400/50 bg-[#0b1210] px-2.5 py-1.5">
+          <div className="text-[11px] font-semibold text-white">Server Keys</div>
+          <div className="text-[9.5px] font-mono text-emerald-300">NOTE · Linked</div>
+        </div>
+      </div>
+      <div className="mt-2 flex items-center justify-between text-[10px] text-[var(--mv-text-muted)]">
+        <span className="inline-flex items-center gap-1 text-emerald-300">
+          <Network size={11} /> Zero overlapping labels
+        </span>
+        <span>Filter by Folder or Type</span>
+      </div>
+    </div>
+  </MiniWindowFrame>
+);
+
+const ThemesAudioRamMockup: React.FC = () => (
+  <MiniWindowFrame title="Studio Craft · Low RAM" badge="OPTIMIZED">
+    <div className="space-y-2.5">
+      <div className="flex items-center gap-1.5">
+        {[
+          ['Obsidian', '#10e87a'],
+          ['Cobalt', '#38bdf8'],
+          ['Amber', '#f59e0b'],
+          ['Crimson', '#f43f5e'],
+          ['Mono', '#e4e4e7'],
+        ].map(([name, col]) => (
+          <div
+            key={name}
+            className="flex-1 rounded-md border border-white/[0.09] bg-black/60 px-1.5 py-1 text-center"
+          >
+            <span
+              className="block w-2.5 h-2.5 rounded-full mx-auto mb-0.5"
+              style={{ backgroundColor: col }}
+            />
+            <span className="text-[9px] text-[var(--mv-text-muted)]">{name}</span>
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+        <div className="rounded-md bg-black/55 border border-white/[0.07] px-2 py-1 flex items-center gap-1.5 text-white">
+          <Volume2 size={11} className="text-[var(--mv-primary)]" /> Tactile Audio
+        </div>
+        <div className="rounded-md bg-black/55 border border-white/[0.07] px-2 py-1 flex items-center gap-1.5 text-emerald-300">
+          <Cpu size={11} /> Capped V8 RAM
+        </div>
+      </div>
+    </div>
+  </MiniWindowFrame>
+);
+
+const AutoUpdateNotifMockup: React.FC = () => (
+  <MiniWindowFrame title="Windows Update Notification" badge="AUTO-CHECK ON">
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-2">
+      <div className="flex items-center gap-2 min-w-0">
+        <Bell size={14} className="text-emerald-400 shrink-0" />
+        <div className="min-w-0">
+          <div className="text-[11px] font-semibold text-white truncate">
+            MV Vault v{MV_CURRENT_VERSION} Ready
+          </div>
+          <div className="text-[10px] text-emerald-200/80 truncate">
+            Smart Delta (~2.5 MB) · Click to open Updates
+          </div>
+        </div>
+      </div>
+      <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+    </div>
+  </MiniWindowFrame>
+);
+
+const WINDOWS_V160_GUIDES: PcFeatureGuide[] = [
   {
-    title: 'Windows Quick-Unlock PIN',
-    tag: 'WINDOWS ONLY',
-    where: 'Settings > Privacy & Lock > Windows Quick-Unlock PIN',
+    title: 'Encrypted Money & Debt Ledger',
+    tag: 'NEW WORKSPACE',
+    where: 'Sidebar > Vault > Money & Debt',
     steps: [
-      'Open Settings from the top bar and switch to Privacy & Lock.',
-      'Click Set Quick PIN, confirm your Master Password once, and enter a 4–8 digit PIN.',
-      'Next time MV locks, unlock in 0.2 seconds with your PIN. Auto-wipes after 5 wrong tries.',
+      'Open Money & Debt from the reorganized Vault sidebar.',
+      'Enter who owes you or who you owe, type the amount, and press Add — done in 2 seconds.',
+      'Use + Pay for partial repayments or Settled to close a debt. Syncs automatically with Android.',
     ],
-    mockup: <QuickPinMockup />,
+    mockup: <MoneyDebtMockup />,
   },
   {
-    title: 'Global Quick-Copy Spotlight',
-    tag: 'SHORTCUT',
-    where: 'Anywhere on Windows > Ctrl + Shift + Space',
+    title: 'Safe 1-Click Login Assist & Quick App Presets',
+    tag: 'PASSWORDS',
+    where: 'Sidebar > Passwords > Open & Login',
     steps: [
-      'While working in Chrome, VS Code, or any app, press Ctrl + Shift + Space.',
-      'MV restores immediately and opens the Spotlight search bar.',
-      'Type any site or item name to jump right to it and copy secrets in seconds.',
+      'When adding a login, tap a quick preset (Instagram, Facebook, Gmail, GitHub, Discord) to pre-fill URLs.',
+      'Only 3 fields appear upfront — extra fields (2FA, Recovery Codes) stay neatly tucked under More options.',
+      'Click Open & Login to launch the real site safely, copy your username, and step through Password & 2FA.',
     ],
-    mockup: <GlobalShortcutMockup />,
+    mockup: <LoginAssistMockup />,
   },
   {
-    title: 'Trusted Devices — 1-Tap Re-Sync',
-    tag: 'SYNC',
-    where: 'Sidebar > Sync > Trusted Devices',
+    title: 'Readable Structured Intel Map',
+    tag: 'REDESIGNED',
+    where: 'Sidebar > Vault > Intel Map',
     steps: [
-      'Pair your phone or second PC once via QR code as usual.',
-      'MV exchanges an encrypted 256-bit device key inside the AES-256-GCM tunnel.',
-      'Next time, click your saved device chip in Sync to re-sync in 1 click without scanning QR.',
+      'Replaced crowded tiny dots with crisp high-contrast pill cards arranged cleanly by Folder or Type.',
+      'Filter instantly by Passwords, Money, People, Notes, or Files.',
+      'Click any card to dim unrelated items and clearly see its direct relationships.',
     ],
-    mockup: <TrustedSyncMockup />,
+    mockup: <ReadableIntelMapMockup />,
   },
   {
-    title: 'Zero-Idle Rain & 100 MB Smart Sync',
-    tag: 'SPEED',
-    where: 'Automatic in background & Device Sync',
+    title: 'Curated Themes, Tactile Audio & Low-RAM Engine',
+    tag: 'CRAFT & SPEED',
+    where: 'Settings > Appearance · Automatic in Background',
     steps: [
-      'Matrix rain now cancels its animation frame whenever MV is unfocused or minimized (0% idle CPU).',
-      'Single-file sync limit increased 4x from 25 MB to 100 MB.',
-      'Already-compressed videos, photos, and PDFs automatically skip wasted GZIP compression.',
+      '5 calibrated OLED studio themes (Obsidian Matrix flagship, Midnight Cobalt, Carbon Amber, Crimson, Mono).',
+      'Replaced 8-bit beeps with a warm, filtered studio audio engine + smooth section transitions.',
+      'Capped V8 heap & automatic cache purges on lock/minimize dramatically lower backend RAM usage.',
     ],
-    mockup: <IdlePerformanceMockup />,
+    mockup: <ThemesAudioRamMockup />,
   },
   {
-    title: 'Visual Patch Notes & Smart Delta Updates',
+    title: 'Auto-Check Updates & Windows Notifications',
     tag: 'UPDATES',
-    where: 'Sidebar > Updates > What’s New',
+    where: 'Sidebar > Updates > Notification Toggle',
     steps: [
-      'After every Windows update, MV automatically shows what changed for desktop.',
-      'Re-open this visual guide anytime from Sidebar > Updates > What’s New.',
-      'Smart Delta updates download only the small changed bytes instead of the entire installer.',
+      'Checking for updates on first open is now ON by default so you never miss a Smart Delta release.',
+      'Control native Windows update notifications anytime from Sidebar > Updates.',
+      'Clicking a Windows notification jumps straight to the Updates tab.',
     ],
-    mockup: <UpdatesDeltaMockup />,
+    mockup: <AutoUpdateNotifMockup />,
   },
 ];
 
 const WINDOWS_PREVIOUS_NOTES: Array<{ version: string; bullets: string[] }> = [
   {
-    version: '1.4.1',
+    version: '1.5.0',
     bullets: [
-      'Anti-Slop desktop redesign: crisp editorial headers, zero box-in-box clutter, clean typography.',
-      'Windows PE version metadata embedded in MV.exe & mv-bt-bridge.exe + Portable ZIP release.',
-      'Removed antivirus-triggering firewall PowerShell call.',
+      'Windows Quick-Unlock PIN (DPAPI) with 5-attempt auto-wipe.',
+      'Global Ctrl+Shift+Space Spotlight shortcut from anywhere on Windows.',
+      'Trusted Devices 1-Tap Re-Sync without re-scanning QR codes + 100 MB fast sync.',
     ],
   },
   {
-    version: '1.4.0',
+    version: '1.4.1',
     bullets: [
-      'Added dedicated Updates tab with Smart Delta updater.',
-      'Added GZIP compression, Smart Diff inventory sync, 3-way direction controls, and MV1: Sync Codes for PC ↔ PC.',
-      'Added live animated Give/Get transfer beam visualizer.',
+      'Anti-Slop desktop UI cleanup, embedded Windows PE metadata, and Portable ZIP release.',
     ],
   },
 ];
@@ -222,10 +274,9 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
       onClick={onClose}
     >
       <div
-        className="mv-glass mv-matrix-rim w-full max-w-3xl max-h-[86vh] flex flex-col overflow-hidden mv-fade-in"
+        className="mv-glass mv-matrix-rim w-full max-w-3xl max-h-[86vh] flex flex-col overflow-hidden mv-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <header className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] border border-[var(--mv-primary)]/40 flex items-center justify-center text-[var(--mv-primary)] shrink-0">
@@ -242,8 +293,8 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
               </div>
               <p className="text-xs text-[var(--mv-text-muted)] m-0 mt-0.5">
                 {autoOpened
-                  ? 'Updated successfully — here is how to find and use the new Windows features.'
-                  : 'Visual walkthrough of desktop features and where to find them.'}
+                  ? 'Updated successfully — visual guide to the new Windows features.'
+                  : 'Visual walkthrough of Windows features and how to reach them.'}
               </p>
             </div>
           </div>
@@ -290,15 +341,14 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
           </div>
         </header>
 
-        {/* Scrollable Content */}
         <div className="flex-1 overflow-auto p-6 space-y-4">
           {tab === 'latest' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {WINDOWS_V150_GUIDES.map((guide, idx) => (
+              {WINDOWS_V160_GUIDES.map((guide, idx) => (
                 <article
                   key={guide.title}
                   className={`rounded-xl border border-white/[0.08] bg-black/30 p-4 flex flex-col gap-3 ${
-                    idx === WINDOWS_V150_GUIDES.length - 1 && WINDOWS_V150_GUIDES.length % 2 === 1
+                    idx === WINDOWS_V160_GUIDES.length - 1 && WINDOWS_V160_GUIDES.length % 2 === 1
                       ? 'md:col-span-2'
                       : ''
                   }`}
@@ -310,10 +360,8 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
                     </span>
                   </div>
 
-                  {/* In-App Miniature UI Mockup */}
                   {guide.mockup}
 
-                  {/* Where to Find It */}
                   <div className="rounded-lg border border-[var(--mv-primary)]/25 bg-[color-mix(in_srgb,var(--mv-primary)_7%,transparent)] px-2.5 py-1.5 flex items-center gap-2 text-[11px]">
                     <Compass size={12} className="text-[var(--mv-primary)] shrink-0" />
                     <span className="text-[var(--mv-text-muted)] font-semibold shrink-0">
@@ -322,7 +370,6 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
                     <span className="text-white font-mono truncate">{guide.where}</span>
                   </div>
 
-                  {/* How to Use It */}
                   <ol className="m-0 pl-4 space-y-1 text-xs text-[var(--mv-text-muted)] leading-relaxed">
                     {guide.steps.map((step) => (
                       <li key={step}>{step}</li>
@@ -352,10 +399,10 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
           )}
         </div>
 
-        {/* Footer */}
         <footer className="px-6 py-3.5 border-t border-white/[0.08] bg-black/25 flex items-center justify-between gap-3 shrink-0">
-          <span className="text-[11px] text-[var(--mv-text-muted)]">
-            Windows Desktop release notes · Android Mobile has its own separate mobile patch notes
+          <span className="text-[11px] text-[var(--mv-text-muted)] inline-flex items-center gap-1.5">
+            <Coins size={12} className="text-[var(--mv-primary)]" />
+            Windows Desktop release notes · Android Mobile shows its own mobile-only guide
           </span>
           <button
             type="button"

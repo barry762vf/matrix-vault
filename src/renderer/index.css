@@ -3,20 +3,20 @@
 @tailwind utilities;
 
 :root {
-  --mv-bg: #060908;
-  --mv-bg-panel: #0b110e;
-  --mv-bg-elevated: #111a16;
+  --mv-bg: #050807;
+  --mv-bg-panel: #0a100e;
+  --mv-bg-elevated: #101815;
   --mv-primary: #10e87a;
-  --mv-primary-bright: #7effb8;
-  --mv-primary-dim: #0f4c2e;
+  --mv-primary-bright: #6ef5ae;
+  --mv-primary-dim: #0d4429;
   --mv-accent: #2dd4bf;
   --mv-danger: #f43f5e;
   --mv-warning: #f59e0b;
-  --mv-border: #1c2d25;
-  --mv-text: #eef6f2;
-  --mv-text-muted: #81988d;
-  --mv-glow-px: 14px;
-  --mv-scanline-opacity: 0.04;
+  --mv-border: #192922;
+  --mv-text: #eef5f1;
+  --mv-text-muted: #7d9489;
+  --mv-glow-px: 12px;
+  --mv-scanline-opacity: 0.03;
 }
 
 * {
@@ -171,7 +171,9 @@ html[data-readable-font='false'] .mv-readable {
   background: color-mix(in srgb, var(--mv-bg-elevated) 88%, var(--mv-bg-panel));
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 11px;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  content-visibility: auto;
+  contain-intrinsic-size: 204px;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .mv-pixel-card:hover {
@@ -440,7 +442,64 @@ input[type='range'].mv-slider::-webkit-slider-thumb {
 }
 
 .mv-fade-in {
-  animation: mvFadeSlideUp 170ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: mvFadeSlideUp 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes mvSectionEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mvModalPop {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mvCreatedFlash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mv-primary) 55%, transparent);
+    border-color: var(--mv-primary);
+  }
+  65% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--mv-primary) 0%, transparent);
+    border-color: var(--mv-primary);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.mv-section-enter {
+  animation: mvSectionEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.mv-modal-pop {
+  animation: mvModalPop 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.mv-created-flash {
+  animation: mvCreatedFlash 1100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mv-fade-in,
+  .mv-section-enter,
+  .mv-modal-pop,
+  .mv-created-flash {
+    animation: none !important;
+  }
 }
 
 /* MV Drop Quantum Transfer Beam Animations (Give / Get Packets & Radar Ring) */

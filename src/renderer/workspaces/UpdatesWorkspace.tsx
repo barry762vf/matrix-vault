@@ -259,22 +259,47 @@ export const UpdatesWorkspace: React.FC<UpdatesWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Quiet Preference Row */}
-          <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between gap-4 text-xs">
-            <div>
-              <div className="font-medium text-white">Check automatically on unlock</div>
-              <div className="text-[11px] text-[var(--mv-text-muted)] mt-0.5">
-                Off by default. Reads only the public GitHub release tag.
+          {/* Quiet Preference Rows */}
+          <div className="pt-4 border-t border-white/[0.07] space-y-3.5 text-xs">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="font-medium text-white">Check automatically on open</div>
+                <div className="text-[11px] text-[var(--mv-text-muted)] mt-0.5">
+                  On by default. Checks only the public GitHub release tag when you unlock.
+                </div>
               </div>
+              <button
+                type="button"
+                className="mv-switch shrink-0"
+                data-checked={settings.autoCheckUpdates !== false}
+                onClick={() =>
+                  onUpdateSettings({ autoCheckUpdates: !(settings.autoCheckUpdates !== false) })
+                }
+              >
+                <span className="mv-switch-thumb" />
+              </button>
             </div>
-            <button
-              type="button"
-              className="mv-switch shrink-0"
-              data-checked={Boolean(settings.autoCheckUpdates)}
-              onClick={() => onUpdateSettings({ autoCheckUpdates: !settings.autoCheckUpdates })}
-            >
-              <span className="mv-switch-thumb" />
-            </button>
+
+            <div className="flex items-center justify-between gap-4 pt-3 border-t border-white/[0.06]">
+              <div>
+                <div className="font-medium text-white">Windows update notifications</div>
+                <div className="text-[11px] text-[var(--mv-text-muted)] mt-0.5">
+                  Show a native Windows notification when a new release is ready.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="mv-switch shrink-0"
+                data-checked={settings.updateNotificationsEnabled !== false}
+                onClick={() =>
+                  onUpdateSettings({
+                    updateNotificationsEnabled: !(settings.updateNotificationsEnabled !== false),
+                  })
+                }
+              >
+                <span className="mv-switch-thumb" />
+              </button>
+            </div>
           </div>
         </section>
       </div>

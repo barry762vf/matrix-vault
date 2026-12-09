@@ -58,7 +58,7 @@ export interface VaultFolder {
   deletedAt?: string | null;
 }
 
-export type VaultItemKind = 'file' | 'person' | 'password' | 'note' | 'link' | 'custom';
+export type VaultItemKind = 'file' | 'person' | 'password' | 'note' | 'link' | 'custom' | 'finance';
 
 export interface FilePayload {
   blobId: string;
@@ -133,6 +133,19 @@ export interface LinkPayload {
   category?: string;
 }
 
+export type FinanceEntryType = 'owed-to-me' | 'i-owe' | 'cash' | 'expense';
+
+export interface FinancePayload {
+  entryType: FinanceEntryType;
+  counterparty: string;
+  amount: number;
+  paidAmount?: number;
+  currency: string;
+  settled: boolean;
+  dueDate?: string;
+  note?: string;
+}
+
 export interface CustomRecordPayload {
   templateId: string;
   values: Record<string, string>;
@@ -162,6 +175,7 @@ export interface VaultItem {
   note?: NotePayload;
   link?: LinkPayload;
   custom?: CustomRecordPayload;
+  finance?: FinancePayload;
 }
 
 export type TemplateFieldType = 'text' | 'secret' | 'multiline' | 'url' | 'date' | 'tags';
@@ -258,6 +272,7 @@ export interface VaultSettings {
   screenShieldEnabled: boolean;
   lockOnSleepEnabled: boolean;
   autoCheckUpdates?: boolean;
+  updateNotificationsEnabled?: boolean;
   operatorCallsign: string;
   trustedPeers?: TrustedSyncPeer[];
 }

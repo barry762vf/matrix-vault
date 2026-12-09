@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Coins,
   Download,
   Eye,
   FileText,
@@ -81,6 +82,9 @@ const MvDropWorkspace = lazy(() =>
 const UpdatesWorkspace = lazy(() =>
   import('./workspaces/UpdatesWorkspace').then((m) => ({ default: m.UpdatesWorkspace }))
 );
+const FinanceWorkspace = lazy(() =>
+  import('./workspaces/FinanceWorkspace').then((m) => ({ default: m.FinanceWorkspace }))
+);
 const PhotoBookViewer = lazy(() =>
   import('./viewers/PhotoBookViewer').then((m) => ({ default: m.PhotoBookViewer }))
 );
@@ -125,6 +129,7 @@ type NavFilter =
   | { type: 'home' }
   | { type: 'favorites' }
   | { type: 'passwords' }
+  | { type: 'finance' }
   | { type: 'people' }
   | { type: 'notes' }
   | { type: 'graph' }
@@ -297,6 +302,7 @@ export const App: React.FC = () => {
   const handleLock = useCallback(
     async (reason = 'manual') => {
       retroSfx.lock();
+      window.setTimeout(() => retroSfx.release(), 220);
       await window.mvApi.lockVault();
       setSession(null);
       setSelectedItemId(null);
@@ -340,10 +346,15 @@ export const App: React.FC = () => {
     const offQuickSearch = window.mvApi.onQuickSearch(() => {
       setShowPalette(true);
     });
+    const offOpenUpdates = window.mvApi.onOpenUpdates(() => {
+      setNav({ type: 'updates' });
+      setSelectedItemId(null);
+    });
     return () => {
       offLock();
       offClip();
       offQuickSearch();
+      offOpenUpdates();
     };
   }, [showToast, clearExternalDrag]);
 
@@ -489,12 +500,25 @@ export const App: React.FC = () => {
     lastActivityRef.current = Date.now();
     window.mvApi.setScreenShield(res.manifest.settings.screenShieldEnabled).catch(() => {});
     window.mvApi.setSleepAutoLock(res.manifest.settings.lockOnSleepEnabled).catch(() => {});
-    if (res.manifest.settings.autoCheckUpdates) {
+    if (res.manifest.settings.autoCheckUpdates !== false) {
       window.mvApi
         .checkForUpdates()
         .then((u) => {
           if (u.updateAvailable) {
-            showToast(`MV v${u.latestVersion} available on GitHub Releases (Settings -> Privacy)`);
+            setAvailableUpdateVersion(u.latestVersion);
+            showToast(`MV v${u.latestVersion} is ready — open Updates to install`);
+            if (res.manifest.settings.updateNotificationsEnabled !== false) {
+              const deltaSummary =
+                u.windowsDeltaSize && u.windowsDeltaMode !== 'full'
+                  ? `Smart Delta (${formatBytes(u.windowsDeltaSize)}) ready`
+                  : undefined;
+              window.mvApi
+                .showUpdateNotification({
+                  latestVersion: u.latestVersion,
+                  deltaSummary,
+                })
+                .catch(() => {});
+            }
           }
         })
         .catch(() => {});
@@ -1312,11 +1336,12 @@ export const App: React.FC = () => {
   }, [manifest, selectedItem]);
 
   const stats = useMemo(() => {
-    if (!manifest) return { files: 0, passwords: 0, people: 0, notes: 0, folders: 0 };
+    if (!manifest) return { files: 0, passwords: 0, finance: 0, people: 0, notes: 0, folders: 0 };
     const active = manifest.items.filter((i) => !i.deletedAt);
     return {
       files: active.filter((i) => i.kind === 'file').length,
       passwords: active.filter((i) => i.kind === 'password').length,
+      finance: active.filter((i) => i.kind === 'finance' && !i.finance?.settled).length,
       people: active.filter((i) => i.kind === 'person').length,
       notes: active.filter((i) => i.kind === 'note').length,
       folders: manifest.folders.filter((f) => !f.deletedAt).length,
@@ -1541,6 +1566,10 @@ export const App: React.FC = () => {
     if (item.kind === 'person' && item.person) {
       return item.person.organization || item.person.relationship || 'Person';
     }
+    if (item.kind === 'finance' && item.finance) {
+      const sign = item.finance.entryType === 'i-owe' ? '-' : item.finance.entryType === 'owed-to-me' ? '+' : '';
+      return `${sign}${item.finance.amount} ${item.finance.currency}${item.finance.settled ? ' · Settled' : ''}`;
+    }
     if (item.kind === 'link' && item.link) return item.link.url;
     if (item.kind === 'note') return 'Encrypted Note';
     return 'Record';
@@ -1646,6 +1675,21 @@ export const App: React.FC = () => {
               {/* Right Controls + Native Window Buttons */}
               <div className="flex items-center h-full shrink-0">
                 <div className="mv-no-drag flex items-center gap-2 pr-2">
+                  {availableUpdateVersion && nav.type !== 'updates' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        retroSfx.click();
+                        setNav({ type: 'updates' });
+                        setSelectedItemId(null);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[11px] font-mono hover:bg-emerald-500/25 transition-colors"
+                      title="New update ready — click to open Updates"
+                    >
+                      <Download size={12} className="text-emerald-400" />
+                      <span>v{availableUpdateVersion}</span>
+                    </button>
+                  )}
                   {clipSecondsLeft > 0 && (
                     <button
                       onClick={() => window.mvApi.clearClipboardNow()}
@@ -1697,14 +1741,17 @@ export const App: React.FC = () => {
             {!focusMode && (
               <aside className="w-60 shrink-0 border-r border-[var(--mv-border)] bg-[color-mix(in_srgb,var(--mv-bg-panel)_76%,transparent)] backdrop-blur-xl flex flex-col overflow-hidden">
                 <div className="p-2.5 space-y-0.5">
+                  <div className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)]/75">
+                    Vault
+                  </div>
                   {[
-                    { id: 'home' as const, label: 'Overview', icon: <Home size={16} /> },
-                    { id: 'favorites' as const, label: 'Starred', icon: <Star size={16} />, count: favCount },
-                    { id: 'passwords' as const, label: 'Passwords', icon: <KeyRound size={16} />, count: stats.passwords },
-                    { id: 'people' as const, label: 'People', icon: <Users size={16} />, count: stats.people },
-                    { id: 'notes' as const, label: 'Notes', icon: <StickyNote size={16} />, count: stats.notes },
-                    { id: 'graph' as const, label: 'Intel Map', icon: <Network size={16} /> },
-                    { id: 'drop' as const, label: 'Sync', icon: <Radio size={16} /> },
+                    { id: 'home' as const, label: 'Overview', icon: <Home size={15} /> },
+                    { id: 'favorites' as const, label: 'Starred', icon: <Star size={15} />, count: favCount },
+                    { id: 'passwords' as const, label: 'Passwords', icon: <KeyRound size={15} />, count: stats.passwords },
+                    { id: 'finance' as const, label: 'Money & Debt', icon: <Coins size={15} />, count: stats.finance },
+                    { id: 'people' as const, label: 'People', icon: <Users size={15} />, count: stats.people },
+                    { id: 'notes' as const, label: 'Notes', icon: <StickyNote size={15} />, count: stats.notes },
+                    { id: 'graph' as const, label: 'Intel Map', icon: <Network size={15} /> },
                   ].map((item) => {
                     const active = nav.type === item.id;
                     return (
@@ -1796,8 +1843,26 @@ export const App: React.FC = () => {
                   {renderSidebarTree(null)}
                 </div>
 
-                {/* Bottom Utility Links */}
+                {/* Bottom Utility Links (Sync, Updates, Transfers, Trash) */}
                 <div className="p-2.5 border-t border-[var(--mv-border)] space-y-0.5">
+                  <button
+                    onClick={() => {
+                      retroSfx.click();
+                      setNav({ type: 'drop' });
+                      setSelectedItemId(null);
+                      setMultiSelectedIds([]);
+                    }}
+                    className={`w-full text-left px-3 py-2 rounded-lg text-[13px] flex items-center justify-between transition-colors ${
+                      nav.type === 'drop'
+                        ? 'bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] text-white font-medium'
+                        : 'text-[var(--mv-text-muted)] hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Radio size={15} className={nav.type === 'drop' ? 'text-[var(--mv-primary)]' : ''} />
+                      Device Sync
+                    </span>
+                  </button>
                   <button
                     onClick={() => {
                       retroSfx.click();
@@ -1942,79 +2007,102 @@ export const App: React.FC = () => {
                   />
                 </Suspense>
               ) : nav.type === 'passwords' && manifest ? (
-                <Suspense fallback={<ViewerLoadingFallback />}>
-                  <PasswordsWorkspace
-                    items={manifest.items}
-                    onCopySecret={handleCopySecret}
-                    onNewPassword={() => setStudioModal({ mode: 'create', kind: 'password' })}
-                    onEditItem={(it) =>
-                      setStudioModal({ mode: 'edit', kind: 'password', item: it })
-                    }
-                    onToggleFavorite={handleToggleFavorite}
-                    onTrashItem={handleMoveToTrash}
-                  />
-                </Suspense>
+                <div key="ws-passwords" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <PasswordsWorkspace
+                      items={manifest.items}
+                      onCopySecret={handleCopySecret}
+                      onNewPassword={() => setStudioModal({ mode: 'create', kind: 'password' })}
+                      onEditItem={(it) =>
+                        setStudioModal({ mode: 'edit', kind: 'password', item: it })
+                      }
+                      onToggleFavorite={handleToggleFavorite}
+                      onTrashItem={handleMoveToTrash}
+                    />
+                  </Suspense>
+                </div>
+              ) : nav.type === 'finance' && manifest ? (
+                <div key="ws-finance" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <FinanceWorkspace
+                      items={manifest.items}
+                      onCreateItem={handleSaveItem}
+                      onUpdateItem={handleSaveItem}
+                      onTrashItem={handleMoveToTrash}
+                    />
+                  </Suspense>
+                </div>
               ) : nav.type === 'people' && manifest ? (
-                <Suspense fallback={<ViewerLoadingFallback />}>
-                  <PeopleWorkspace
-                    items={manifest.items}
-                    streamToken={session.streamToken}
-                    onCopySecret={handleCopySecret}
-                    onNewPerson={() => setStudioModal({ mode: 'create', kind: 'person' })}
-                    onEditItem={(it) =>
-                      setStudioModal({ mode: 'edit', kind: 'person', item: it })
-                    }
-                    onUpdateItem={handleSaveItem}
-                    onOpenItem={(it) => openItemById(it.id)}
-                    onToggleFavorite={handleToggleFavorite}
-                    onTrashItem={handleMoveToTrash}
-                  />
-                </Suspense>
+                <div key="ws-people" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <PeopleWorkspace
+                      items={manifest.items}
+                      streamToken={session.streamToken}
+                      onCopySecret={handleCopySecret}
+                      onNewPerson={() => setStudioModal({ mode: 'create', kind: 'person' })}
+                      onEditItem={(it) =>
+                        setStudioModal({ mode: 'edit', kind: 'person', item: it })
+                      }
+                      onUpdateItem={handleSaveItem}
+                      onOpenItem={(it) => openItemById(it.id)}
+                      onToggleFavorite={handleToggleFavorite}
+                      onTrashItem={handleMoveToTrash}
+                    />
+                  </Suspense>
+                </div>
               ) : nav.type === 'favorites' && manifest ? (
-                <Suspense fallback={<ViewerLoadingFallback />}>
-                  <StarredWorkspace
-                    items={manifest.items}
-                    streamToken={session.streamToken}
-                    onOpenItem={(it) => openItemById(it.id)}
-                    onCopySecret={handleCopySecret}
-                    onToggleFavorite={handleToggleFavorite}
-                  />
-                </Suspense>
+                <div key="ws-starred" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <StarredWorkspace
+                      items={manifest.items}
+                      streamToken={session.streamToken}
+                      onOpenItem={(it) => openItemById(it.id)}
+                      onCopySecret={handleCopySecret}
+                      onToggleFavorite={handleToggleFavorite}
+                    />
+                  </Suspense>
+                </div>
               ) : nav.type === 'notes' && manifest ? (
-                <Suspense fallback={<ViewerLoadingFallback />}>
-                  <NotesWorkspace
-                    items={manifest.items}
-                    onNewNote={() => setStudioModal({ mode: 'create', kind: 'note' })}
-                    onUpdateItem={handleSaveItem}
-                    onToggleFavorite={handleToggleFavorite}
-                    onTrashItem={handleMoveToTrash}
-                  />
-                </Suspense>
+                <div key="ws-notes" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <NotesWorkspace
+                      items={manifest.items}
+                      onNewNote={() => setStudioModal({ mode: 'create', kind: 'note' })}
+                      onUpdateItem={handleSaveItem}
+                      onToggleFavorite={handleToggleFavorite}
+                      onTrashItem={handleMoveToTrash}
+                    />
+                  </Suspense>
+                </div>
               ) : nav.type === 'drop' && manifest ? (
-                <Suspense fallback={<ViewerLoadingFallback />}>
-                  <MvDropWorkspace
-                    folders={manifest.folders}
-                    items={manifest.items}
-                    trustedPeers={settings.trustedPeers || []}
-                    preselectedItemIds={dropPreselect.itemIds}
-                    preselectedFolderIds={dropPreselect.folderIds}
-                    onManifestUpdated={(updated) =>
-                      setSession((prev) => (prev ? { ...prev, manifest: updated } : prev))
-                    }
-                    onCopySecret={handleCopySecret}
-                    onToast={showToast}
-                  />
-                </Suspense>
+                <div key="ws-drop" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <MvDropWorkspace
+                      folders={manifest.folders}
+                      items={manifest.items}
+                      trustedPeers={settings.trustedPeers || []}
+                      preselectedItemIds={dropPreselect.itemIds}
+                      preselectedFolderIds={dropPreselect.folderIds}
+                      onManifestUpdated={(updated) =>
+                        setSession((prev) => (prev ? { ...prev, manifest: updated } : prev))
+                      }
+                      onCopySecret={handleCopySecret}
+                      onToast={showToast}
+                    />
+                  </Suspense>
+                </div>
               ) : nav.type === 'updates' && manifest ? (
-                <Suspense fallback={<ViewerLoadingFallback />}>
-                  <UpdatesWorkspace
-                    settings={settings}
-                    onUpdateSettings={updateSettings}
-                    onUpdateFound={(ver) => setAvailableUpdateVersion(ver)}
-                    onOpenPatchNotes={() => setPatchNotesModal({ open: true, auto: false })}
-                    onToast={showToast}
-                  />
-                </Suspense>
+                <div key="ws-updates" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <UpdatesWorkspace
+                      settings={settings}
+                      onUpdateSettings={updateSettings}
+                      onUpdateFound={(ver) => setAvailableUpdateVersion(ver)}
+                      onOpenPatchNotes={() => setPatchNotesModal({ open: true, auto: false })}
+                      onToast={showToast}
+                    />
+                  </Suspense>
+                </div>
               ) : (
                 <div
                   className="flex-1 min-h-0 flex flex-col overflow-hidden"

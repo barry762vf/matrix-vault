@@ -35,47 +35,68 @@ data class MvPalette(
 val MV_THEMES = listOf(
     MvPalette(
         id = "phosphor-green",
-        name = "Phosphor Matrix",
-        bg = Color(0xFF050A08),
-        panel = Color(0xFF0B130F),
-        elevated = Color(0xFF111D17),
-        border = Color(0xFF1C3328),
+        name = "Obsidian Matrix",
+        bg = Color(0xFF050807),
+        panel = Color(0xFF0A100E),
+        elevated = Color(0xFF101815),
+        border = Color(0xFF192922),
         primary = Color(0xFF10E87A),
-        primaryBright = Color(0xFF7EFFB8),
-        accent = Color(0xFF2DD4BF)
+        primaryBright = Color(0xFF6EF5AE),
+        accent = Color(0xFF2DD4BF),
+        text = Color(0xFFEEF5F1),
+        muted = Color(0xFF7D9489)
     ),
     MvPalette(
         id = "cyber-cyan",
-        name = "Cyber Cyan",
-        bg = Color(0xFF05090E),
-        panel = Color(0xFF0B121B),
-        elevated = Color(0xFF111C29),
-        border = Color(0xFF1B3246),
-        primary = Color(0xFF22D3EE),
-        primaryBright = Color(0xFFA5F3FC),
-        accent = Color(0xFF38BDF8)
-    ),
-    MvPalette(
-        id = "crimson-red",
-        name = "Crimson Ops",
-        bg = Color(0xFF0B0507),
-        panel = Color(0xFF150A0E),
-        elevated = Color(0xFF211016),
-        border = Color(0xFF3B1A26),
-        primary = Color(0xFFF43F5E),
-        primaryBright = Color(0xFFFDA4AF),
-        accent = Color(0xFFFB7185)
+        name = "Midnight Cobalt",
+        bg = Color(0xFF060910),
+        panel = Color(0xFF0B111B),
+        elevated = Color(0xFF111A28),
+        border = Color(0xFF1A2A3E),
+        primary = Color(0xFF38BDF8),
+        primaryBright = Color(0xFF93DDFD),
+        accent = Color(0xFF22D3EE),
+        text = Color(0xFFEEF5FC),
+        muted = Color(0xFF7F97AE)
     ),
     MvPalette(
         id = "amber-gold",
-        name = "Amber Terminal",
-        bg = Color(0xFF0A0804),
-        panel = Color(0xFF141008),
-        elevated = Color(0xFF1F180D),
-        border = Color(0xFF3B2D17),
+        name = "Carbon Amber",
+        bg = Color(0xFF090806),
+        panel = Color(0xFF110F0C),
+        elevated = Color(0xFF191611),
+        border = Color(0xFF2B2419),
         primary = Color(0xFFF59E0B),
-        primaryBright = Color(0xFFFDE68A),
-        accent = Color(0xFFFBBF24)
+        primaryBright = Color(0xFFFCD34D),
+        accent = Color(0xFFFB923C),
+        text = Color(0xFFF7F3EB),
+        muted = Color(0xFF9E907B)
+    ),
+    MvPalette(
+        id = "crimson-red",
+        name = "Crimson Cipher",
+        bg = Color(0xFF090607),
+        panel = Color(0xFF120C0E),
+        elevated = Color(0xFF1A1114),
+        border = Color(0xFF2E1B21),
+        primary = Color(0xFFF43F5E),
+        primaryBright = Color(0xFFFDA4AF),
+        accent = Color(0xFFFB7185),
+        text = Color(0xFFF8EFF1),
+        muted = Color(0xFF9E8188)
+    ),
+    MvPalette(
+        id = "graphite-mono",
+        name = "Graphite Mono",
+        bg = Color(0xFF08080A),
+        panel = Color(0xFF101013),
+        elevated = Color(0xFF18181C),
+        border = Color(0xFF26262B),
+        primary = Color(0xFFE4E4E7),
+        primaryBright = Color(0xFFFFFFFF),
+        accent = Color(0xFFA1A1AA),
+        text = Color(0xFFFAFAFA),
+        muted = Color(0xFF8A8A94)
     )
 )
 

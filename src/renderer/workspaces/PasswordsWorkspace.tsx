@@ -57,6 +57,35 @@ const PASSPHRASE_WORDS = [
   'protocol', 'pulse', 'onyx', 'vault', 'chrono', 'nova', 'aurora', 'nexus',
 ];
 
+const KNOWN_LOGIN_URLS: Array<[RegExp, string]> = [
+  [/instagram/i, 'https://www.instagram.com/accounts/login/'],
+  [/facebook/i, 'https://www.facebook.com/login/'],
+  [/gmail|google/i, 'https://accounts.google.com/'],
+  [/github/i, 'https://github.com/login'],
+  [/discord/i, 'https://discord.com/login'],
+  [/twitter|\bx\b/i, 'https://x.com/i/flow/login'],
+  [/steam/i, 'https://store.steampowered.com/login/'],
+  [/tiktok/i, 'https://www.tiktok.com/login'],
+  [/linkedin/i, 'https://www.linkedin.com/login'],
+  [/netflix/i, 'https://www.netflix.com/login'],
+  [/amazon/i, 'https://www.amazon.com/ap/signin'],
+  [/microsoft|outlook|hotmail/i, 'https://login.live.com/'],
+  [/apple|icloud/i, 'https://www.icloud.com/'],
+];
+
+function resolveSafeLoginUrl(service: string, title: string, explicitUrl?: string): string | null {
+  const raw = (explicitUrl || '').trim();
+  if (raw) {
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(raw)) return `https://${raw}`;
+  }
+  const combined = `${service} ${title}`;
+  for (const [re, target] of KNOWN_LOGIN_URLS) {
+    if (re.test(combined)) return target;
+  }
+  return null;
+}
+
 function serviceAccent(name: string): string {
   const palette = ['#10e87a', '#22d3ee', '#38bdf8', '#f59e0b', '#a855f7', '#fb7185', '#34d399'];
   let hash = 0;
@@ -126,7 +155,27 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(t);
+    const [loginAssistId, setLoginAssistId] = useState<string | null>(null);
+  const resolvedLoginUrl = activeItem && activePwd
+    ? resolveSafeLoginUrl(activePwd.service, activeItem.title, activePwd.url)
+    : null;
+
+  const handleLaunchLogin = () => {
+    if (!activeItem || !activePwd) return;
+    if (resolvedLoginUrl) {
+      window.mvApi.openExternalUrl(resolvedLoginUrl);
+    }
+    const userToCopy = activePwd.username || activePwd.email;
+    if (userToCopy) {
+      onCopySecret(userToCopy, 'Username');
+    } else {
+      onCopySecret(activePwd.password, 'Password');
+    }
+    setLoginAssistId(activeItem.id);
+    retroSfx.success();
+  };
+
+  return () => clearInterval(t);
   }, []);
 
   useEffect(() => {
@@ -185,6 +234,26 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
   const strength = activePwd ? scorePasswordStrength(activePwd.password) : null;
   const totp = activePwd?.totpSecret ? generateTotp(activePwd.totpSecret, nowMs) : null;
   const ageDays = activeItem ? daysSince(activePwd?.passwordUpdatedAt || activeItem.updatedAt) : 0;
+
+  const [loginAssistId, setLoginAssistId] = useState<string | null>(null);
+  const resolvedLoginUrl = activeItem && activePwd
+    ? resolveSafeLoginUrl(activePwd.service, activeItem.title, activePwd.url)
+    : null;
+
+  const handleLaunchLogin = () => {
+    if (!activeItem || !activePwd) return;
+    if (resolvedLoginUrl) {
+      window.mvApi.openExternalUrl(resolvedLoginUrl);
+    }
+    const userToCopy = activePwd.username || activePwd.email;
+    if (userToCopy) {
+      onCopySecret(userToCopy, 'Username');
+    } else {
+      onCopySecret(activePwd.password, 'Password');
+    }
+    setLoginAssistId(activeItem.id);
+    retroSfx.success();
+  };
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -346,7 +415,27 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
               const isWeak = weakSet.has(it.id);
               const isReused = reusedSet.has(it.id);
 
-              return (
+              const [loginAssistId, setLoginAssistId] = useState<string | null>(null);
+  const resolvedLoginUrl = activeItem && activePwd
+    ? resolveSafeLoginUrl(activePwd.service, activeItem.title, activePwd.url)
+    : null;
+
+  const handleLaunchLogin = () => {
+    if (!activeItem || !activePwd) return;
+    if (resolvedLoginUrl) {
+      window.mvApi.openExternalUrl(resolvedLoginUrl);
+    }
+    const userToCopy = activePwd.username || activePwd.email;
+    if (userToCopy) {
+      onCopySecret(userToCopy, 'Username');
+    } else {
+      onCopySecret(activePwd.password, 'Password');
+    }
+    setLoginAssistId(activeItem.id);
+    retroSfx.success();
+  };
+
+  return (
                 <div
                   key={it.id}
                   onClick={() => {
@@ -463,6 +552,16 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {resolvedLoginUrl && (
+                  <button
+                    type="button"
+                    className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
+                    onClick={handleLaunchLogin}
+                    title={`Open ${resolvedLoginUrl} & start safe 1-Click Login Assist`}
+                  >
+                    <ExternalLink size={13} /> Open &amp; Login
+                  </button>
+                )}
                 <button
                   className={`mv-btn mv-btn-ghost p-2 ${
                     activeItem.favorite ? '!text-amber-400' : ''
@@ -482,6 +581,45 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Safe Step-by-Step Login Assist Strip (Zero browser injection / zero AV risk) */}
+            {loginAssistId === activeItem.id && (
+              <div className="rounded-xl border border-[var(--mv-primary)]/45 bg-[color-mix(in_srgb,var(--mv-primary)_9%,transparent)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 mv-fade-in">
+                <div className="text-xs">
+                  <div className="font-semibold text-white">Login Assist Active</div>
+                  <div className="text-[11px] text-[var(--mv-text-muted)]">
+                    Opened site &amp; copied username. Paste it, then click Step 2 below:
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(activePwd.username || activePwd.email) && (
+                    <button
+                      type="button"
+                      className="mv-btn py-1 px-2.5 text-xs"
+                      onClick={() => onCopySecret(activePwd.username || activePwd.email || '', 'Username')}
+                    >
+                      1. Copy User
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="mv-btn mv-btn-primary py-1 px-2.5 text-xs"
+                    onClick={() => onCopySecret(activePwd.password, 'Password')}
+                  >
+                    2. Copy Password
+                  </button>
+                  {totp && (
+                    <button
+                      type="button"
+                      className="mv-btn py-1 px-2.5 text-xs"
+                      onClick={() => onCopySecret(totp.code, '2FA Code')}
+                    >
+                      3. Copy 2FA ({totp.remainingSec}s)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Security Alert Banner (Reused / Weak / Old >180d) */}
             {(reusedSet.has(activeItem.id) || weakSet.has(activeItem.id) || ageDays >= 180) && (

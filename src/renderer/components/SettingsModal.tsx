@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import type {
   IntegrityAuditReport,
-  MatrixGlyphSet,
   ProcessMemoryTelemetry,
   ThemeConfig,
   VaultItem,
@@ -84,8 +83,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   transactions,
   items,
   onUpdateSettings,
-  onSaveCustomTheme,
-  onDeleteCustomTheme,
   onDuressConfigured,
   onReturnTransaction,
   onClose,
@@ -97,7 +94,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [updateCheck, setUpdateCheck] = useState<GitHubUpdateCheckResult | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [busyTxId, setBusyTxId] = useState<string | null>(null);
-  const [showThemeCreator, setShowThemeCreator] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<MvUpdateProgressEvent | null>(null);
@@ -122,28 +118,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [quickPinValue, setQuickPinValue] = useState('');
   const [quickPinOpen, setQuickPinOpen] = useState(false);
 
-  const [draft, setDraft] = useState<ThemeConfig>({
-    id: `custom-${Date.now()}`,
-    name: 'Custom Matrix',
-    description: 'User custom palette',
-    bg: '#060a0c',
-    bgPanel: '#0b1216',
-    bgElevated: '#121e24',
-    primary: '#00f5a0',
-    primaryBright: '#99ffd9',
-    primaryDim: '#0f664a',
-    accent: '#00d9f5',
-    danger: '#f43f5e',
-    warning: '#f59e0b',
-    border: '#1c333b',
-    text: '#eef6f8',
-    textMuted: '#7f99a3',
-    rainColor: '#00f5a0',
-    rainHead: '#e6fff7',
-    glyphSet: 'katakana',
-    glowStrength: 65,
-  });
-
   useEffect(() => {
     window.mvApi.getMemoryTelemetry().then(setMemStats).catch(() => {});
     if (vaultPath) {
@@ -154,7 +128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [vaultPath]);
 
-  const allThemes = [...BUILTIN_THEMES, ...customThemes];
+  const allThemes = BUILTIN_THEMES;
   const existingItemIds = new Set(items.filter((i) => !i.deletedAt).map((i) => i.id));
 
   const runAudit = async () => {
@@ -307,130 +281,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <section className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-sm font-semibold text-white">Theme</div>
+                      <div className="text-sm font-semibold text-white">Curated Studio Themes</div>
                       <div className="text-xs text-[var(--mv-text-muted)]">
-                        Choose a Matrix obsidian palette and rain glyph style.
+                        5 calibrated obsidian palettes tuned for long-session readability.
                       </div>
                     </div>
-                    <button className="mv-btn" onClick={() => setShowThemeCreator((v) => !v)}>
-                      {showThemeCreator ? 'Close Creator' : '+ Custom Theme'}
-                    </button>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
                     {allThemes.map((t) => {
                       const active = settings.activeThemeId === t.id;
                       return (
-                        <div
+                        <button
+                          type="button"
                           key={t.id}
                           onClick={() => {
                             retroSfx.click();
                             onUpdateSettings({ activeThemeId: t.id });
                           }}
-                          className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                          className={`text-left p-3 rounded-xl border cursor-pointer transition-all ${
                             active
-                              ? 'border-white ring-1 ring-white/40'
-                              : 'border-[var(--mv-border)] hover:border-white/30'
+                              ? 'border-[var(--mv-primary)] ring-1 ring-[var(--mv-primary)]/40'
+                              : 'border-white/[0.08] hover:border-white/25'
                           }`}
                           style={{ backgroundColor: t.bgElevated }}
                         >
-                          <div className="flex items-center gap-1.5 mb-3">
-                            <span
-                              className="w-4 h-4 rounded-full"
-                              style={{ background: t.primary }}
-                            />
-                            <span
-                              className="w-4 h-4 rounded-full"
-                              style={{ background: t.accent }}
-                            />
+                          <div className="flex items-center justify-between mb-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="w-3.5 h-3.5 rounded-full"
+                                style={{ background: t.primary }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-full opacity-80"
+                                style={{ background: t.accent }}
+                              />
+                            </div>
+                            {active && <CheckCircle2 size={13} style={{ color: t.primary }} />}
                           </div>
                           <div className="text-xs font-semibold text-white truncate">{t.name}</div>
-                          <div className="text-[11px] text-[var(--mv-text-muted)] capitalize mt-0.5">
+                          <div className="text-[10.5px] text-[var(--mv-text-muted)] capitalize mt-0.5">
                             {t.glyphSet}
                           </div>
-                          {!t.builtin && (
-                            <button
-                              className="mt-2 text-[11px] text-rose-400 hover:underline"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDeleteCustomTheme(t.id);
-                              }}
-                            >
-                              Delete
-                            </button>
-                          )}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
-
-                  {showThemeCreator && (
-                    <div className="p-4 rounded-xl border border-[var(--mv-border)] bg-black/30 space-y-3">
-                      <div className="grid grid-cols-2 gap-3">
-                        <label className="flex flex-col gap-1 text-xs">
-                          <span className="text-[var(--mv-text-muted)]">Name</span>
-                          <input
-                            className="mv-input"
-                            value={draft.name}
-                            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1 text-xs">
-                          <span className="text-[var(--mv-text-muted)]">Rain Glyphs</span>
-                          <select
-                            className="mv-input"
-                            value={draft.glyphSet}
-                            onChange={(e) =>
-                              setDraft({ ...draft, glyphSet: e.target.value as MatrixGlyphSet })
-                            }
-                          >
-                            <option value="katakana">Katakana</option>
-                            <option value="hex">Hexadecimal</option>
-                            <option value="binary">Binary</option>
-                            <option value="blocks">Pixel Blocks</option>
-                            <option value="cipher">Cipher</option>
-                          </select>
-                        </label>
-                      </div>
-                      <div className="grid grid-cols-4 gap-3">
-                        {(
-                          [
-                            ['bg', 'Background'],
-                            ['bgPanel', 'Surface'],
-                            ['primary', 'Accent'],
-                            ['rainColor', 'Rain'],
-                          ] as Array<[keyof ThemeConfig, string]>
-                        ).map(([k, label]) => (
-                          <label key={k} className="flex flex-col gap-1 text-xs">
-                            <span className="text-[var(--mv-text-muted)]">{label}</span>
-                            <input
-                              type="color"
-                              value={String(draft[k])}
-                              onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
-                              className="w-full h-9 rounded-lg bg-black border border-[var(--mv-border)] cursor-pointer"
-                            />
-                          </label>
-                        ))}
-                      </div>
-                      <button
-                        className="mv-btn mv-btn-primary"
-                        onClick={() => {
-                          const clean: ThemeConfig = {
-                            ...draft,
-                            id: `custom-${crypto.randomUUID().slice(0, 8)}`,
-                            builtin: false,
-                          };
-                          onSaveCustomTheme(clean);
-                          onUpdateSettings({ activeThemeId: clean.id });
-                          setShowThemeCreator(false);
-                          retroSfx.success();
-                          setNotice({ type: 'ok', text: `Saved theme "${clean.name}"` });
-                        }}
-                      >
-                        Save &amp; Apply Theme
-                      </button>
-                    </div>
-                  )}
                 </section>
 
                 <section className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-4">
@@ -495,13 +391,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(v) => onUpdateSettings({ readableBodyFont: v })}
                   />
                   <ToggleRow
-                    title="UI Sound Effects"
-                    description="Subtle retro clicks, page flips, and unlock chimes."
+                    title="Tactile Studio Audio"
+                    description="Soft, filtered acoustic feedback for clicks, unlocks, and saved items."
                     checked={settings.soundEnabled}
                     onChange={(v) => {
                       retroSfx.enabled = v;
                       onUpdateSettings({ soundEnabled: v });
-                      if (v) retroSfx.click();
+                      if (v) retroSfx.success();
                     }}
                   />
                 </section>

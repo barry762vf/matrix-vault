@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Archive,
   BookOpen,
+  Coins,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -82,10 +83,18 @@ export interface ItemVisualStyle {
 }
 
 export function getItemVisual(
-  kind: 'file' | 'person' | 'password' | 'note' | 'link' | 'custom',
+  kind: 'file' | 'person' | 'password' | 'note' | 'link' | 'custom' | 'finance',
   viewerKind?: ViewerKind,
   size = 18
 ): ItemVisualStyle {
+  if (kind === 'finance') {
+    return {
+      icon: <Coins size={size} strokeWidth={1.8} />,
+      color: '#10e87a',
+      bgTint: 'rgba(16, 232, 122, 0.12)',
+      label: 'Money',
+    };
+  }
   if (kind === 'person') {
     return {
       icon: <User size={size} strokeWidth={1.8} />,

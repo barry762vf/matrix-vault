@@ -10,8 +10,10 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  Notification,
   powerMonitor,
   protocol,
+  session as electronSession,
   shell,
   Tray,
 } from 'electron';
@@ -32,6 +34,11 @@ import {
   downloadAndInstallPcUpdate,
 } from './updater/pcDeltaUpdater';
 import type { ImportTransferMode, VaultManifest } from '../shared/types';
+
+// Low-RAM Electron/Chromium tuning: cap V8 heap, disable unneeded HTTP cache, enable aggressive GC
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+app.commandLine.appendSwitch('disable-http-cache');
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -155,11 +162,21 @@ function clearSensitiveClipboard(force = false): void {
   }
 }
 
+function trimRuntimeMemory(): void {
+  try {
+    void electronSession.defaultSession.clearCache();
+    void electronSession.defaultSession.clearCodeCaches({});
+  } catch {
+    // Best-effort cache purge
+  }
+}
+
 function lockSession(reason: string): void {
   mvDropServer?.stopSession();
   vaultManager?.lockVault();
   activeStreamToken = null;
   clearSensitiveClipboard(true);
+  trimRuntimeMemory();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('mv:vault-locked', reason);
   }
@@ -191,6 +208,9 @@ function createWindow(): void {
     mainWindow?.show();
   });
 
+  mainWindow.on('minimize', () => {
+    trimRuntimeMemory();
+  });
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('mv:window-maximized', true);
   });
@@ -545,6 +565,40 @@ function registerIpcHandlers(): void {
       externalMb: Math.round((m.external / (1024 * 1024)) * 10) / 10,
     };
   });
+
+  ipcMain.handle('mv:trimMemory', async () => {
+    await electronSession.defaultSession.clearCache().catch(() => {});
+    await electronSession.defaultSession.clearCodeCaches({}).catch(() => {});
+    const m = process.memoryUsage();
+    return {
+      rssMb: Math.round((m.rss / (1024 * 1024)) * 10) / 10,
+      heapUsedMb: Math.round((m.heapUsed / (1024 * 1024)) * 10) / 10,
+      externalMb: Math.round((m.external / (1024 * 1024)) * 10) / 10,
+    };
+  });
+
+  ipcMain.handle(
+    'mv:showUpdateNotification',
+    (_evt, args: { latestVersion: string; deltaSummary?: string }) => {
+      if (!Notification.isSupported()) return { shown: false };
+      const notif = new Notification({
+        title: `MV Vault v${args.latestVersion} Available`,
+        body: args.deltaSummary
+          ? `${args.deltaSummary} — click to open Updates.`
+          : 'A new verified release is ready to install.',
+        icon: getIconPath(),
+      });
+      notif.on('click', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+        if (mainWindow?.isMinimized()) mainWindow.restore();
+        mainWindow?.show();
+        mainWindow?.focus();
+        mainWindow?.webContents.send('mv:open-updates');
+      });
+      notif.show();
+      return { shown: true };
+    }
+  );
 
   ipcMain.handle('mv:exportEncryptedBackup', async () => {
     if (!mainWindow) return null;

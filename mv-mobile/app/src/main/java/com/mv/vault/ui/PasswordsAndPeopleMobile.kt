@@ -477,9 +477,27 @@ private fun PasswordEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Service / App Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                var showMore by remember { mutableStateOf(existing != null) }
+                if (existing == null) {
+                    val quickSites = listOf(
+                        "Instagram" to "https://www.instagram.com/accounts/login/",
+                        "Facebook" to "https://www.facebook.com/login/",
+                        "Gmail" to "https://accounts.google.com/",
+                        "GitHub" to "https://github.com/login",
+                        "Discord" to "https://discord.com/login"
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(quickSites) { (name, siteUrl) ->
+                            FilterChip(
+                                selected = title.equals(name, ignoreCase = true),
+                                onClick = { title = name; url = siteUrl },
+                                label = { Text(name, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("App or Website") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username or Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
@@ -498,18 +516,31 @@ private fun PasswordEditorDialog(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Website URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = totp, onValueChange = { totp = it.uppercase() }, label = { Text("2FA Secret Key (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                TextButton(
+                    onClick = { showMore = !showMore },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text(
+                        if (showMore) "Hide extra options" else "+ More options (URL, 2FA, Notes, Folder)",
+                        color = palette.primary,
+                        fontSize = 12.5.sp
+                    )
+                }
+                if (showMore) {
+                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Secondary Email (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Website URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = totp, onValueChange = { totp = it.uppercase() }, label = { Text("2FA Secret Key (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
 
-                if (folders.isNotEmpty()) {
-                    Text("Folder", color = palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(selected = folderId == null, onClick = { folderId = null }, label = { Text("None", fontSize = 12.sp) })
-                        }
-                        items(folders) { f ->
-                            FilterChip(selected = folderId == f.id, onClick = { folderId = f.id }, label = { Text(f.name, fontSize = 12.sp) })
+                    if (folders.isNotEmpty()) {
+                        Text("Folder", color = palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(selected = folderId == null, onClick = { folderId = null }, label = { Text("None", fontSize = 12.sp) })
+                            }
+                            items(folders) { f ->
+                                FilterChip(selected = folderId == f.id, onClick = { folderId = f.id }, label = { Text(f.name, fontSize = 12.sp) })
+                            }
                         }
                     }
                 }

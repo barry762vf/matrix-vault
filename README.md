@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.5.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-v1.5.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.6.0.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v1.6.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.5.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-v1.5.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.6.0.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v1.6.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,13 +34,13 @@
 
 ---
 
-## Direct Downloads (v1.5.0)
+## Direct Downloads (v1.6.0)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (Installer)** | `MV-Setup-1.5.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.5.0.exe) | Quick-Unlock PIN (DPAPI) · `Ctrl+Shift+Space` · 1-Tap Trusted Sync · Visual Patch Notes · Smart Delta (`2.55 MB` from v1.4.1) |
-| **Windows 10 / 11 (Portable)** | `MV-Portable-1.5.0-win-x64.zip` | [**Direct Download (.zip)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Portable-1.5.0-win-x64.zip) | No installer needed — unzip and run `MV.exe` directly |
-| **Android (8.0+)** | `MV-Mobile-1.5.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.5.0.apk) | 120fps Async Thumbnails · System Autofill · Encrypted Trash · 1-Tap Trusted Sync · Visual Patch Notes · Smart Delta (`2.37 MB` from v1.4.1) |
+| **Windows 10 / 11 (Installer)** | `MV-Setup-1.6.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.6.0.exe) | Money & Debt Ledger · Safe 1-Click Login Assist · Readable Intel Map · 5 Studio Themes · Low-RAM Engine · Auto-Update Notifications |
+| **Windows 10 / 11 (Portable)** | `MV-Portable-1.6.0-win-x64.zip` | [**Direct Download (.zip)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Portable-1.6.0-win-x64.zip) | No installer needed — unzip and run `MV.exe` directly |
+| **Android (8.0+)** | `MV-Mobile-1.6.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.6.0.apk) | Money & Debt Ledger · 3-Field Quick Passwords · 5 Studio Themes · Update Notifications · Smooth Transitions |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally · See [CODE_SIGNING.md](./CODE_SIGNING.md) |
 
 <details>
@@ -48,8 +48,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-1.5.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-1.5.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-1.6.0.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.6.0.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>

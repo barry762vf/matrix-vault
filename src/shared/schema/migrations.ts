@@ -16,6 +16,8 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   hasSeenGuide: false,
   screenShieldEnabled: true,
   lockOnSleepEnabled: true,
+  autoCheckUpdates: true,
+  updateNotificationsEnabled: true,
   operatorCallsign: 'OPERATOR-01',
 };
 
