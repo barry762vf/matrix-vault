@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -13,7 +12,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -89,135 +87,112 @@ fun PatchNotesModalMobile(
 ) {
     var tab by remember { mutableStateOf("latest") }
 
-    val androidV160Guides = remember {
+    val androidV170Guides = remember {
         listOf(
             MobileFeatureGuide(
-                title = "Encrypted Money & Debt Ledger",
-                tag = "NEW",
-                where = "Vault Tab > Money chip",
+                title = "Offline MV Secret Chat + QuickShare",
+                tag = "NEW FLAGSHIP",
+                where = "Bottom Bar > Chat Tab",
                 steps = listOf(
-                    "Tap the Money chip right on your Vault screen.",
-                    "Pick Owes Me, I Owe, or Cash, enter a name and amount, and tap Add.",
-                    "Record partial payments with + Pay or tap Mark Settled — syncs directly with Windows PC."
+                    "Open the new Chat tab to set your Operator Profile (@handle & color) and discover nearby phones or PCs on the same Wi-Fi/hotspot.",
+                    "Tap any nearby person to start a Telegram-grade ECDH P-256 + Forward-Secret Ratchet chat with a 6-digit Safety Code and Self-Destruct timer.",
+                    "Tap the paperclip icon inside chat to QuickShare encrypted files, photos, passwords, or money records with 1-tap Save to Vault."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "MV Mobile · Money", "SYNCED") {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text("OWES ME", color = p.muted, fontSize = 9.sp)
-                                Text("+450 USD", color = p.primary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            }
-                            Column {
-                                Text("I OWE", color = p.muted, fontSize = 9.sp)
-                                Text("-120 USD", color = p.danger, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("NET", color = p.muted, fontSize = 9.sp)
-                                Text("+330 USD", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            }
-                        }
-                        Surface(
-                            color = p.elevated,
-                            shape = RoundedCornerShape(9.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                    MiniPhoneFrame(p, "MV Secret Chat", "SAFETY 482-910") {
+                        Surface(color = p.primary.copy(alpha = 0.12f), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Omar · Dinner Split", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                Text("Mark Settled", color = p.primaryBright, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                Text("@omar · PC Nearby", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("ECDH Ratchet", color = p.primaryBright, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        Surface(color = p.elevated, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Encrypted Vault Share (2)", color = Color.White, fontSize = 11.sp)
+                                Text("Save to Vault", color = p.primaryBright, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "Faster 3-Field Passwords & Quick App Chips",
-                tag = "EASIER INPUT",
-                where = "Passwords Tab > + Add",
+                title = "Cleaner Phone Sizing & 5-Tab Navigation",
+                tag = "REDESIGNED",
+                where = "Bottom Bar + Vault Quick-Jump Pills",
                 steps = listOf(
-                    "Tap Instagram, Facebook, Gmail, GitHub, or Discord to auto-fill the app and login URL.",
-                    "Only App, Username, and Password show upfront — extra fields stay tucked under More options.",
-                    "Use Android System Autofill in Settings to fill those logins natively in Chrome and apps."
+                    "Rebalanced the top bar and 5-tab bottom bar (Vault, Passwords, Money, Chat, Sync) so labels never wrap or clip on smaller screens.",
+                    "People, Notes, Starred, Intel Map, and Secret Chat sit in a spacious full-width quick-jump strip right inside Vault.",
+                    "Added crisp horizontal Matrix scan-sweep transitions when moving between sections."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "Add Password", "3 FIELDS") {
+                    MiniPhoneFrame(p, "Phone Bottom Bar", "5 CLEAN TABS") {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            listOf("Vault", "Passwords", "Money", "Chat", "Sync").forEachIndexed { idx, label ->
+                                Text(
+                                    label,
+                                    color = if (idx == 3) p.primaryBright else p.muted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (idx == 3) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            ),
+            MobileFeatureGuide(
+                title = "IQD Default Money & Debt + Quick Chips",
+                tag = "MONEY & DEBT",
+                where = "Bottom Bar > Money Tab",
+                steps = listOf(
+                    "Iraqi Dinar (IQD) is now the default currency when adding a new debt or cash record.",
+                    "Tap +5k, +10k, +25k, or +50k chips to enter amounts in one tap without typing zeros.",
+                    "Use Pay Half for instant 50% partial repayments or Mark Settled to close a record."
+                ),
+                mockup = { p ->
+                    MiniPhoneFrame(p, "Money & Debt", "IQD DEFAULT") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("Instagram", "Facebook", "Gmail").forEachIndexed { idx, app ->
+                            listOf("+5,000", "+10,000", "+25,000").forEach { chip ->
                                 Surface(
-                                    color = if (idx == 0) p.primary.copy(alpha = 0.2f) else p.elevated,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, if (idx == 0) p.primary else p.border)
+                                    color = p.primary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(7.dp),
+                                    border = BorderStroke(1.dp, p.primary.copy(alpha = 0.35f))
                                 ) {
-                                    Text(
-                                        app,
-                                        color = if (idx == 0) p.primaryBright else p.muted,
-                                        fontSize = 10.5.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Text(chip, color = p.primaryBright, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                                 }
                             }
                         }
-                        Surface(color = p.elevated, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Text("@alex.studio · ••••••••••••", color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Ali · 50,000 IQD", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            Text("Pay Half", color = p.amber, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "Auto-Check Updates & Android Notifications",
-                tag = "UPDATES",
-                where = "Top Bar > Settings > Update Notifications",
+                title = "Zero-Battery Idle Nearby Radar",
+                tag = "LIGHTWEIGHT",
+                where = "Automatic · Chat Tab",
                 steps = listOf(
-                    "MV Mobile now checks GitHub Releases automatically when unlocked (ON by default).",
-                    "Turn on Update Notifications in Settings to grant Android permission for instant release alerts.",
-                    "Smart Delta patches (~2.4 MB) update your phone without re-downloading the full APK."
+                    "Secret Chat's local Wi-Fi radar only runs while the Chat tab is open.",
+                    "Leaving the tab or locking the vault immediately closes sockets, cancels coroutines, and zeroes all chat keys in RAM.",
+                    "Zero background wake locks and zero idle battery drain."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "Android Notification", "AUTO-CHECK ON") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
+                    MiniPhoneFrame(p, "Power & Security", "0% IDLE DRAIN") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
                             Column {
-                                Text("MV Vault v${GitHubUpdater.CURRENT_VERSION} Available", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
-                                Text("Smart Delta (2.4 MB) ready in Settings", color = p.muted, fontSize = 10.sp)
+                                Text("Active Only While Chat Is Open", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
+                                Text("Instant RAM key zeroing on leave or vault lock", color = p.muted, fontSize = 10.sp)
                             }
-                        }
-                    }
-                }
-            ),
-            MobileFeatureGuide(
-                title = "5 Curated Studio Themes & Smooth Motion",
-                tag = "VISUALS",
-                where = "Top Bar > Settings > Matrix Theme",
-                steps = listOf(
-                    "Upgraded the flagship Obsidian Matrix theme for deeper OLED contrast and cleaner colors.",
-                    "Pick from 5 calibrated palettes: Obsidian Matrix, Midnight Cobalt, Carbon Amber, Crimson, and Mono.",
-                    "Enjoy smooth slide-and-fade transitions when moving between tabs."
-                ),
-                mockup = { p ->
-                    MiniPhoneFrame(p, "Studio Themes", "5 PALETTES") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            listOf(
-                                Color(0xFF10E87A),
-                                Color(0xFF38BDF8),
-                                Color(0xFFF59E0B),
-                                Color(0xFFF43F5E),
-                                Color(0xFFE4E4E7)
-                            ).forEach { col ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(col)
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                            Text("OLED Tuned", color = p.muted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -282,7 +257,7 @@ fun PatchNotesModalMobile(
                 }
 
                 if (tab == "latest") {
-                    androidV160Guides.forEach { guide ->
+                    androidV170Guides.forEach { guide ->
                         Surface(
                             color = palette.elevated.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(14.dp),
@@ -298,7 +273,8 @@ fun PatchNotesModalMobile(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(guide.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                    Text(guide.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Spacer(Modifier.width(6.dp))
                                     Text(guide.tag, color = palette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                 }
 
@@ -346,6 +322,9 @@ fun PatchNotesModalMobile(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Android Mobile v1.6.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("• Encrypted Money & Debt Ledger, 3-Field Passwords with quick app chips, Auto-Check Updates with Android notifications, and 5 curated OLED themes.", color = palette.muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(4.dp))
                             Text("Android Mobile v1.5.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                             Text("• 1-Tap Trusted Re-Sync, Android System Autofill, Encrypted Trash & Restore, and 120fps Async Thumbnails.", color = palette.muted, fontSize = 12.sp)
                             Spacer(Modifier.height(4.dp))

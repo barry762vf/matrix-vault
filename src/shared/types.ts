@@ -257,6 +257,14 @@ export interface TrustedSyncPeer {
   lastSyncedAt?: string;
 }
 
+export interface ChatProfile {
+  profileId: string;
+  displayName: string;
+  handle: string;
+  bio?: string;
+  avatarColor: string;
+}
+
 export interface VaultSettings {
   autoLockMinutes: number;
   clipboardClearSeconds: number;
@@ -275,6 +283,7 @@ export interface VaultSettings {
   updateNotificationsEnabled?: boolean;
   operatorCallsign: string;
   trustedPeers?: TrustedSyncPeer[];
+  chatProfile?: ChatProfile;
 }
 
 export interface VaultManifest {

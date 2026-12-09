@@ -245,9 +245,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ))}
           </div>
 
-          <div className="px-3 pt-3 border-t border-[var(--mv-border)] text-[11px] text-[var(--mv-text-muted)] space-y-1">
+          <div className="px-3 pt-3 border-t border-[var(--mv-border)] text-[11px] text-[var(--mv-text-muted)] space-y-1.5">
             <div className="font-medium text-white/80">MV Vault v{MV_CURRENT_VERSION}</div>
-            {memStats && <div>Backend RAM: {memStats.rssMb} MB</div>}
+            {memStats && (
+              <div className="font-mono text-[10.5px] tabular-nums space-y-0.5">
+                <div>Heap: {memStats.heapUsedMb} MB · RSS: {memStats.rssMb} MB</div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                const updated = await window.mvApi.trimMemory();
+                setMemStats(updated);
+                retroSfx.click();
+                setNotice({
+                  type: 'ok',
+                  text: `RAM trimmed — Heap ${updated.heapUsedMb} MB · RSS ${updated.rssMb} MB`,
+                });
+              }}
+              className="text-[11px] font-medium text-[var(--mv-primary)] hover:underline"
+            >
+              Optimize RAM Now
+            </button>
           </div>
         </aside>
 

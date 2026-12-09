@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import {
   app,
   BrowserWindow,
@@ -20,6 +22,8 @@ import {
 import { VaultManager } from './vault/vaultManager';
 import { WindowsQuickUnlockStore } from './vault/windowsQuickUnlock';
 import { MvDropServer } from './sync/mvDropServer';
+import { MvChatServer } from './sync/mvChatServer';
+import type { ChatProfile } from '../shared/types';
 import {
   compareSemver,
   MV_CURRENT_VERSION,
@@ -35,10 +39,32 @@ import {
 } from './updater/pcDeltaUpdater';
 import type { ImportTransferMode, VaultManifest } from '../shared/types';
 
-// Low-RAM Electron/Chromium tuning: cap V8 heap, disable unneeded HTTP cache, enable aggressive GC
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+// Aggressive Low-RAM Electron/Chromium tuning (zero feature/speed loss):
+// - Compact V8 heaps (--optimize-for-size, tight max-old-space-size)
+// - Disable unused Chromium HTTP/shader/spellcheck caches & background networking
+// - Enable safe on-demand GC inside main process
+try {
+  v8.setFlagsFromString('--expose_gc');
+} catch {
+  // Optional V8 flag
+}
+const triggerMainGc = (): void => {
+  try {
+    const gcFn = vm.runInNewContext('gc') as (() => void) | undefined;
+    gcFn?.();
+  } catch {
+    // Ignore if unavailable
+  }
+};
+
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=160 --optimize-for-size');
 app.commandLine.appendSwitch('disable-http-cache');
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+app.commandLine.appendSwitch('disable-default-apps');
+app.commandLine.appendSwitch('disable-extensions');
+app.commandLine.appendSwitch('renderer-process-limit', '2');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -57,6 +83,22 @@ let tray: Tray | null = null;
 let vaultManager: VaultManager;
 let quickUnlockStore: WindowsQuickUnlockStore;
 let mvDropServer: MvDropServer;
+let mvChatServer: MvChatServer | null = null;
+
+function ensureMvChatServer(): MvChatServer {
+  if (!mvChatServer) {
+    mvChatServer = new MvChatServer(vaultManager, () => {
+      if (mainWindow && !mainWindow.isDestroyed() && mvChatServer) {
+        try {
+          mainWindow.webContents.send('mv:chat-update', mvChatServer.getState());
+        } catch {
+          // Ignore if vault locked during broadcast
+        }
+      }
+    });
+  }
+  return mvChatServer;
+}
 let activeStreamToken: string | null = null;
 let clipboardTimer: NodeJS.Timeout | null = null;
 let lastCopiedSecret: string | null = null;
@@ -166,6 +208,7 @@ function trimRuntimeMemory(): void {
   try {
     void electronSession.defaultSession.clearCache();
     void electronSession.defaultSession.clearCodeCaches({});
+    triggerMainGc();
   } catch {
     // Best-effort cache purge
   }
@@ -173,6 +216,8 @@ function trimRuntimeMemory(): void {
 
 function lockSession(reason: string): void {
   mvDropServer?.stopSession();
+  mvChatServer?.stop();
+  mvChatServer = null;
   vaultManager?.lockVault();
   activeStreamToken = null;
   clearSensitiveClipboard(true);
@@ -569,6 +614,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mv:trimMemory', async () => {
     await electronSession.defaultSession.clearCache().catch(() => {});
     await electronSession.defaultSession.clearCodeCaches({}).catch(() => {});
+    triggerMainGc();
     const m = process.memoryUsage();
     return {
       rssMb: Math.round((m.rss / (1024 * 1024)) * 10) / 10,
@@ -762,6 +808,53 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('mv:dropDeclineOffer', (_evt, offerId: string) =>
     mvDropServer.declineIncomingOffer(offerId)
+  );
+
+  // Offline Local-Range Secret Chat (`MV-CHAT-1`) — strictly lazy-loaded (0 RAM until opened)
+  ipcMain.handle('mv:chatStart', () => ensureMvChatServer().start());
+  ipcMain.handle('mv:chatStop', () => {
+    mvChatServer?.stop();
+    mvChatServer = null;
+    trimRuntimeMemory();
+  });
+  ipcMain.handle('mv:chatGetState', () => ensureMvChatServer().getState());
+  ipcMain.handle('mv:chatUpdateProfile', (_evt, patch: Partial<ChatProfile>) =>
+    ensureMvChatServer().updateProfile(patch)
+  );
+  ipcMain.handle('mv:chatDiscoverIp', (_evt, args: { ip: string; port: number }) =>
+    ensureMvChatServer().discoverManualIp(args.ip, args.port)
+  );
+  ipcMain.handle('mv:chatStartWithPeer', (_evt, peerId: string) =>
+    ensureMvChatServer().startChatWithPeer(peerId)
+  );
+  ipcMain.handle('mv:chatAccept', (_evt, chatId: string) =>
+    ensureMvChatServer().acceptIncomingChat(chatId)
+  );
+  ipcMain.handle('mv:chatDecline', (_evt, chatId: string) =>
+    ensureMvChatServer().declineChat(chatId)
+  );
+  ipcMain.handle(
+    'mv:chatSendText',
+    (_evt, args: { chatId: string; text: string; ttlSec?: number }) =>
+      ensureMvChatServer().sendTextMessage(args.chatId, args.text, args.ttlSec)
+  );
+  ipcMain.handle(
+    'mv:chatSendVaultItems',
+    (_evt, args: { chatId: string; itemIds: string[] }) =>
+      ensureMvChatServer().sendVaultItems(args.chatId, args.itemIds)
+  );
+  ipcMain.handle(
+    'mv:chatSaveSharedItems',
+    (_evt, args: { chatId: string; msgId: string }) =>
+      ensureMvChatServer().saveSharedItemsToVault(args.chatId, args.msgId)
+  );
+  ipcMain.handle(
+    'mv:chatSetTtl',
+    (_evt, args: { chatId: string; ttlSec: number }) =>
+      ensureMvChatServer().setDefaultTtl(args.chatId, args.ttlSec)
+  );
+  ipcMain.handle('mv:chatBurn', (_evt, chatId: string) =>
+    ensureMvChatServer().burnChat(chatId)
   );
 
   ipcMain.handle('mv:checkForUpdates', async (): Promise<GitHubUpdateCheckResult> => {

@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  MessageSquare,
   MoreHorizontal,
   Network,
   Plus,
@@ -60,6 +61,7 @@ import { CreationStudioModal, type StudioCreationKind } from './components/Creat
 import { QuickLookModal } from './components/QuickLookModal';
 import { FolderPinModal } from './components/FolderPinModal';
 import { PatchNotesModal } from './components/PatchNotesModal';
+import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary';
 import { MV_CURRENT_VERSION } from '../shared/updater';
 import type { SettingsTabId } from './components/SettingsModal';
 
@@ -84,6 +86,9 @@ const UpdatesWorkspace = lazy(() =>
 );
 const FinanceWorkspace = lazy(() =>
   import('./workspaces/FinanceWorkspace').then((m) => ({ default: m.FinanceWorkspace }))
+);
+const SecretChatWorkspace = lazy(() =>
+  import('./workspaces/SecretChatWorkspace').then((m) => ({ default: m.SecretChatWorkspace }))
 );
 const PhotoBookViewer = lazy(() =>
   import('./viewers/PhotoBookViewer').then((m) => ({ default: m.PhotoBookViewer }))
@@ -133,6 +138,7 @@ type NavFilter =
   | { type: 'people' }
   | { type: 'notes' }
   | { type: 'graph' }
+  | { type: 'chat' }
   | { type: 'drop' }
   | { type: 'updates' }
   | { type: 'trash' }
@@ -1751,6 +1757,7 @@ export const App: React.FC = () => {
                     { id: 'finance' as const, label: 'Money & Debt', icon: <Coins size={15} />, count: stats.finance },
                     { id: 'people' as const, label: 'People', icon: <Users size={15} />, count: stats.people },
                     { id: 'notes' as const, label: 'Notes', icon: <StickyNote size={15} />, count: stats.notes },
+                    { id: 'chat' as const, label: 'Secret Chat', icon: <MessageSquare size={15} /> },
                     { id: 'graph' as const, label: 'Intel Map', icon: <Network size={15} /> },
                   ].map((item) => {
                     const active = nav.type === item.id;
@@ -1928,6 +1935,13 @@ export const App: React.FC = () => {
 
             {/* MAIN CONTENT STAGE */}
             <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
+              <WorkspaceErrorBoundary
+                resetKey={`${nav.type}:${nav.type === 'folder' ? nav.folderId : ''}:${selectedItemId || ''}`}
+                onReset={() => {
+                  setSelectedItemId(null);
+                  setNav({ type: 'home' });
+                }}
+              >
               {selectedItem ? (
                 <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
                   {/* Sleek Viewer Header Bar */}
@@ -2074,6 +2088,18 @@ export const App: React.FC = () => {
                     />
                   </Suspense>
                 </div>
+              ) : nav.type === 'chat' && manifest ? (
+                <div key="ws-chat" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
+                  <Suspense fallback={<ViewerLoadingFallback />}>
+                    <SecretChatWorkspace
+                      items={manifest.items}
+                      onManifestUpdated={(updated) =>
+                        setSession((prev) => (prev ? { ...prev, manifest: updated } : prev))
+                      }
+                      onToast={showToast}
+                    />
+                  </Suspense>
+                </div>
               ) : nav.type === 'drop' && manifest ? (
                 <div key="ws-drop" className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter">
                   <Suspense fallback={<ViewerLoadingFallback />}>
@@ -2105,7 +2131,8 @@ export const App: React.FC = () => {
                 </div>
               ) : (
                 <div
-                  className="flex-1 min-h-0 flex flex-col overflow-hidden"
+                  key={`ws-${nav.type}-${nav.type === 'folder' ? nav.folderId : 'root'}`}
+                  className="flex-1 min-h-0 flex flex-col overflow-hidden mv-section-enter"
                   onContextMenu={openWorkspaceContextMenu}
                 >
                   {/* Bulk Selection Bar */}
@@ -2696,6 +2723,7 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               )}
+              </WorkspaceErrorBoundary>
             </main>
           </div>
 

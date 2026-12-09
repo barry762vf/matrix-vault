@@ -14,7 +14,8 @@ import android.provider.Settings
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -87,6 +88,7 @@ enum class MvTab(val label: String) {
     OVERVIEW("Vault"),
     PASSWORDS("Passwords"),
     FINANCE("Money"),
+    CHAT("Chat"),
     PEOPLE("People"),
     NOTES("Notes"),
     INTEL("Map"),
@@ -150,6 +152,7 @@ fun MvMobileApp(
     var pendingMvDropFileJson by remember { mutableStateOf<String?>(null) }
 
     val appContext = LocalContext.current
+    val chatEngine = remember(appContext, repo) { MvChatEngine(appContext, repo) }
     val uiPrefs = remember(appContext) { appContext.getSharedPreferences("mv_ui_prefs", Context.MODE_PRIVATE) }
     var autoCheckUpdates by remember { mutableStateOf(uiPrefs.getBoolean("auto_check_updates", true)) }
     var updateNotificationsEnabled by remember { mutableStateOf(uiPrefs.getBoolean("update_notifications_enabled", true)) }
@@ -244,6 +247,7 @@ fun MvMobileApp(
 
     fun lockVaultImmediate(reason: String? = null) {
         dropEngine.stopHostSession()
+        chatEngine.stop()
         dropSession = null
         showQrScanner = false
         viewerItem = null
@@ -535,7 +539,7 @@ fun MvMobileApp(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .statusBarsPadding()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -544,23 +548,23 @@ fun MvMobileApp(
                                             Image(
                                                 painter = painterResource(R.drawable.mv_logo),
                                                 contentDescription = "MV",
-                                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
+                                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
                                             )
-                                            Spacer(Modifier.width(12.dp))
+                                            Spacer(Modifier.width(10.dp))
                                         }
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 currentManifest.vaultName,
                                                 color = Color.White,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 17.sp,
+                                                fontSize = 15.5.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                if (screenShieldEnabled) "Rust AES-256-GCM · Shield On" else "Shield Paused",
+                                                if (screenShieldEnabled) "AES-256-GCM · Shield On" else "Shield Paused",
                                                 color = if (screenShieldEnabled) palette.primary else palette.amber,
-                                                fontSize = 11.5.sp,
+                                                fontSize = 11.sp,
                                                 fontFamily = FontFamily.Monospace,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -568,14 +572,14 @@ fun MvMobileApp(
                                         }
                                     }
 
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                                         if (clipboardRemainingSec > 0) {
                                             Surface(
                                                 color = palette.amber.copy(alpha = 0.16f),
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(9.dp),
                                                 border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.5f)),
                                                 modifier = Modifier
-                                                    .padding(end = 4.dp)
+                                                    .padding(end = 3.dp)
                                                     .clickable {
                                                         onClearClipboardNow()
                                                         showToast("Clipboard wiped immediately")
@@ -584,35 +588,37 @@ fun MvMobileApp(
                                                 Text(
                                                     "Clip ${clipboardRemainingSec}s ×",
                                                     color = palette.amber,
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = 10.5.sp,
                                                     fontFamily = FontFamily.Monospace,
                                                     fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                                                 )
                                             }
                                         }
                                         if (availableUpdateVersion != null) {
                                             Surface(
                                                 color = palette.primary.copy(alpha = 0.16f),
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(9.dp),
                                                 border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
                                                 modifier = Modifier
-                                                    .padding(end = 4.dp)
+                                                    .padding(end = 3.dp)
                                                     .clickable { showSettingsModal = true }
                                             ) {
                                                 Text(
                                                     "v$availableUpdateVersion",
                                                     color = palette.primaryBright,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 10.5.sp,
                                                     fontFamily = FontFamily.Monospace,
                                                     fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                                                 )
                                             }
                                         }
                                         val trashedCount = currentManifest.items.count { it.deletedAt != null }
                                         if (trashedCount > 0) {
-                                            IconButton(onClick = { showTrashModal = true }) {
+                                            IconButton(onClick = { showTrashModal = true }, modifier = Modifier.size(38.dp)) {
                                                 BadgedBox(
                                                     badge = {
                                                         Badge(containerColor = palette.amber, contentColor = Color(0xFF04120A)) {
@@ -620,28 +626,31 @@ fun MvMobileApp(
                                                         }
                                                     }
                                                 ) {
-                                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Trash", tint = palette.amber)
+                                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Trash", tint = palette.amber, modifier = Modifier.size(20.dp))
                                                 }
                                             }
                                         }
-                                        IconButton(onClick = {
-                                            if (hasCameraPermission) showQrScanner = true
-                                            else onRequestCameraPermission()
-                                        }) {
-                                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan PC QR", tint = palette.primary)
+                                        IconButton(
+                                            onClick = {
+                                                if (hasCameraPermission) showQrScanner = true
+                                                else onRequestCameraPermission()
+                                            },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan PC QR", tint = palette.primary, modifier = Modifier.size(20.dp))
                                         }
-                                        IconButton(onClick = { showSettingsModal = true }) {
-                                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = palette.muted)
+                                        IconButton(onClick = { showSettingsModal = true }, modifier = Modifier.size(38.dp)) {
+                                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = palette.muted, modifier = Modifier.size(20.dp))
                                         }
-                                        IconButton(onClick = { lockVaultImmediate() }) {
-                                            Icon(Icons.Default.Lock, contentDescription = "Lock", tint = palette.danger)
+                                        IconButton(onClick = { lockVaultImmediate() }, modifier = Modifier.size(38.dp)) {
+                                            Icon(Icons.Default.Lock, contentDescription = "Lock", tint = palette.danger, modifier = Modifier.size(20.dp))
                                         }
                                     }
                                 }
                             }
                         },
                         floatingActionButton = {
-                            if (activeTab != MvTab.DROP && activeTab != MvTab.INTEL) {
+                            if (activeTab != MvTab.DROP && activeTab != MvTab.INTEL && activeTab != MvTab.CHAT) {
                                 FloatingActionButton(
                                     onClick = { showCreateStudio = true },
                                     containerColor = palette.primary,
@@ -654,12 +663,12 @@ fun MvMobileApp(
                         },
                         bottomBar = {
                             if (!isWideScreen) {
-                                // 5 clean spacious tabs on phones (Intel Map lives right inside Overview quick-pills!)
+                                // 5 clean spacious tabs on phones (People, Notes, Starred & Intel Map are 1-tap pills in Vault!)
                                 val phoneTabs = listOf(
                                     MvTab.OVERVIEW,
                                     MvTab.PASSWORDS,
-                                    MvTab.PEOPLE,
-                                    MvTab.NOTES,
+                                    MvTab.FINANCE,
+                                    MvTab.CHAT,
                                     MvTab.DROP
                                 )
                                 NavigationBar(
@@ -667,15 +676,15 @@ fun MvMobileApp(
                                     tonalElevation = 0.dp
                                 ) {
                                     phoneTabs.forEach { t ->
-                                        val isSelected = activeTab == t || (t == MvTab.OVERVIEW && (activeTab == MvTab.INTEL || activeTab == MvTab.FINANCE))
+                                        val isSelected = activeTab == t || (t == MvTab.OVERVIEW && (activeTab == MvTab.INTEL || activeTab == MvTab.PEOPLE || activeTab == MvTab.NOTES))
                                         NavigationBarItem(
                                             selected = isSelected,
                                             onClick = { activeTab = t; activeFolderId = null; starredOnly = false },
-                                            icon = { Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(22.dp)) },
+                                            icon = { Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(21.dp)) },
                                             label = {
                                                 Text(
                                                     if (t == MvTab.OVERVIEW) "Vault" else t.label,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 10.5.sp,
                                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                                     maxLines = 1,
                                                     softWrap = false,
@@ -698,7 +707,10 @@ fun MvMobileApp(
                         Box(modifier = Modifier.fillMaxSize().padding(pad)) {
                             AnimatedContent(
                                 targetState = activeTab,
-                                transitionSpec = { (fadeIn(tween(210)) + slideInVertically(tween(210)) { 18 }) togetherWith fadeOut(tween(120)) },
+                                transitionSpec = {
+                                    (fadeIn(tween(200)) + slideInHorizontally(tween(210)) { it / 10 }) togetherWith
+                                        (fadeOut(tween(110)) + slideOutHorizontally(tween(110)) { -it / 16 })
+                                },
                                 label = "tabTransition"
                             ) { tab ->
                                 when (tab) {
@@ -731,6 +743,9 @@ fun MvMobileApp(
                                         onOpenDrop = { activeTab = MvTab.DROP },
                                         onOpenIntelMap = { activeTab = MvTab.INTEL },
                                         onOpenFinance = { activeTab = MvTab.FINANCE },
+                                        onOpenPeople = { activeTab = MvTab.PEOPLE },
+                                        onOpenNotes = { activeTab = MvTab.NOTES },
+                                        onOpenChat = { activeTab = MvTab.CHAT },
                                         onOpenItem = { it ->
                                             if (it.kind == "file") viewerItem = it
                                             else if (it.kind == "password") activeTab = MvTab.PASSWORDS
@@ -797,6 +812,13 @@ fun MvMobileApp(
                                             }))
                                             showToast("Moved entry to Trash")
                                         }
+                                    )
+                                    MvTab.CHAT -> SecretChatMobileScreen(
+                                        engine = chatEngine,
+                                        manifest = currentManifest,
+                                        palette = palette,
+                                        onManifestUpdated = { updated -> persist(updated) },
+                                        onToast = { msg -> showToast(msg) }
                                     )
                                     MvTab.PEOPLE -> PeopleWorkspaceMobile(
                                         items = currentManifest.items.filter { it.deletedAt == null && it.kind == "person" && it.person != null },
@@ -1563,6 +1585,7 @@ private fun tabIcon(t: MvTab) = when (t) {
     MvTab.OVERVIEW -> Icons.Default.Home
     MvTab.PASSWORDS -> Icons.Default.Key
     MvTab.FINANCE -> Icons.Default.AccountBalanceWallet
+    MvTab.CHAT -> Icons.Default.Lock
     MvTab.PEOPLE -> Icons.Default.People
     MvTab.NOTES -> Icons.Default.Description
     MvTab.INTEL -> Icons.Default.Hub
@@ -1758,6 +1781,9 @@ private fun OverviewWorkspaceMobile(
     onOpenDrop: () -> Unit,
     onOpenIntelMap: () -> Unit,
     onOpenFinance: () -> Unit,
+    onOpenPeople: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onOpenChat: () -> Unit,
     onOpenItem: (MvItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onRenameItem: (MvItem) -> Unit,
@@ -1830,45 +1856,61 @@ private fun OverviewWorkspaceMobile(
                         }
                     }
 
-                    Row(
+                    val fileCount = activeItems.count { it.kind == "file" }
+                    val pwdCount = activeItems.count { it.kind == "password" }
+                    val noteCount = activeItems.count { it.kind == "note" }
+                    val pplCount = activeItems.count { it.kind == "person" }
+                    Text(
+                        "$fileCount files · $pwdCount logins · $noteCount notes · $pplCount people",
+                        color = palette.muted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val fileCount = activeItems.count { it.kind == "file" }
-                        val pwdCount = activeItems.count { it.kind == "password" }
-                        val noteCount = activeItems.count { it.kind == "note" }
-                        Text(
-                            "$fileCount files · $pwdCount logins · $noteCount notes",
-                            color = palette.muted,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = onOpenFinance,
-                                    label = { Text("Money", fontSize = 12.sp) },
-                                    leadingIcon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = starredOnly,
-                                    onClick = onToggleStarredFilter,
-                                    label = { Text("Starred", fontSize = 12.sp) },
-                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = onOpenIntelMap,
-                                    label = { Text("Map", fontSize = 12.sp) },
-                                    leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                )
-                            }
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = onOpenPeople,
+                                label = { Text("People", fontSize = 12.5.sp, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = onOpenNotes,
+                                label = { Text("Notes", fontSize = 12.5.sp, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = starredOnly,
+                                onClick = onToggleStarredFilter,
+                                label = { Text("Starred", fontSize = 12.5.sp, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = onOpenIntelMap,
+                                label = { Text("Intel Map", fontSize = 12.5.sp, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = onOpenChat,
+                                label = { Text("Secret Chat", fontSize = 12.5.sp, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
                         }
                     }
                 }
@@ -2019,7 +2061,7 @@ private fun UniformVaultCard(
     var menuOpen by remember { mutableStateOf(false) }
     val filePayload = item.file
     val isPhoto = item.kind == "file" && filePayload?.mimeType?.startsWith("image/") == true
-    val cacheKey = if (isPhoto && filePayload != null) "${item.id}:${filePayload.blobId}" else null
+    val cacheKey = if (isPhoto) filePayload?.let { "${item.id}:${it.blobId}" } else null
     var thumb by remember(cacheKey) { mutableStateOf(cacheKey?.let { MobileThumbCache.get(it) }) }
 
     LaunchedEffect(cacheKey) {

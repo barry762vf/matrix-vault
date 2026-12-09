@@ -5,8 +5,10 @@ import {
   Calendar,
   CheckCircle2,
   Coins,
+  Edit3,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
   Wallet,
 } from 'lucide-react';
@@ -20,11 +22,18 @@ interface FinanceWorkspaceProps {
   onTrashItem: (itemId: string) => void;
 }
 
-const CURRENCIES = ['USD', 'SAR', 'AED', 'EGP', 'EUR', 'GBP', 'JOD', 'KWD'];
+const CURRENCIES = ['IQD', 'USD', 'EUR', 'SAR', 'AED', 'JOD', 'EGP', 'GBP'];
+
+const QUICK_AMOUNTS: Record<string, number[]> = {
+  IQD: [5000, 10000, 25000, 50000, 100000],
+  USD: [10, 25, 50, 100, 500],
+  EUR: [10, 25, 50, 100, 500],
+};
 
 function formatMoney(amount: number, currency: string): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  return `${safe.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${currency}`;
+  const maxFrac = currency === 'IQD' ? 0 : 2;
+  return `${safe.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: maxFrac })} ${currency}`;
 }
 
 export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
@@ -38,50 +47,72 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
     [items]
   );
 
-  // Ultra-fast 3-field quick entry right at the top (zero confusing forms!)
+  // Quick 3-field entry — IQD default!
   const [entryType, setEntryType] = useState<FinanceEntryType>('owed-to-me');
   const [counterparty, setCounterparty] = useState('');
   const [amountStr, setAmountStr] = useState('');
-  const [currency, setCurrency] = useState('USD');
+  const [currency, setCurrency] = useState('IQD');
   const [showOptional, setShowOptional] = useState(false);
   const [dueDate, setDueDate] = useState('');
   const [note, setNote] = useState('');
 
   const [filter, setFilter] = useState<'all' | 'owed-to-me' | 'i-owe' | 'cash' | 'settled'>('all');
+  const [search, setSearch] = useState('');
   const [partialPayId, setPartialPayId] = useState<string | null>(null);
   const [partialAmountStr, setPartialAmountStr] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editWho, setEditWho] = useState('');
+  const [editAmount, setEditAmount] = useState('');
+  const [editNote, setEditNote] = useState('');
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
 
-  const summary = useMemo(() => {
-    const primaryCurr = financeItems[0]?.finance?.currency || currency;
-    let owedToMe = 0;
-    let iOwe = 0;
-    let cashTotal = 0;
+  // Per-currency accurate balance totals (never falsely adds IQD + USD!)
+  const balancesByCurrency = useMemo(() => {
+    const map = new Map<string, { owedToMe: number; iOwe: number; cash: number }>();
     for (const it of financeItems) {
       const f = it.finance!;
       if (f.settled) continue;
+      const cur = f.currency || 'IQD';
+      const bucket = map.get(cur) || { owedToMe: 0, iOwe: 0, cash: 0 };
       const rem = Math.max(0, f.amount - (f.paidAmount || 0));
-      if (f.entryType === 'owed-to-me') owedToMe += rem;
-      else if (f.entryType === 'i-owe') iOwe += rem;
-      else if (f.entryType === 'cash') cashTotal += rem;
+      if (f.entryType === 'owed-to-me') bucket.owedToMe += rem;
+      else if (f.entryType === 'i-owe') bucket.iOwe += rem;
+      else if (f.entryType === 'cash') bucket.cash += rem;
+      map.set(cur, bucket);
     }
-    return {
-      currency: primaryCurr,
-      owedToMe,
-      iOwe,
-      cashTotal,
-      net: owedToMe + cashTotal - iOwe,
-    };
+    if (map.size === 0) {
+      map.set(currency, { owedToMe: 0, iOwe: 0, cash: 0 });
+    }
+    return Array.from(map.entries()).map(([curr, b]) => ({
+      currency: curr,
+      ...b,
+      net: b.owedToMe + b.cash - b.iOwe,
+    }));
   }, [financeItems, currency]);
 
+  const primaryBalance = balancesByCurrency[0];
+
   const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return financeItems.filter((it) => {
       const f = it.finance!;
-      if (filter === 'settled') return f.settled;
-      if (filter === 'all') return !f.settled;
-      return !f.settled && f.entryType === filter;
+      const passTab =
+        filter === 'settled'
+          ? f.settled
+          : filter === 'all'
+            ? !f.settled
+            : !f.settled && f.entryType === filter;
+      if (!passTab) return false;
+      if (!q) return true;
+      return `${f.counterparty} ${it.title} ${f.note || ''} ${f.currency}`.toLowerCase().includes(q);
     });
-  }, [financeItems, filter]);
+  }, [financeItems, filter, search]);
+
+  const handleBumpAmount = (delta: number) => {
+    retroSfx.click();
+    const cur = Number.parseFloat(amountStr.replace(/,/g, '')) || 0;
+    setAmountStr(String(cur + delta));
+  };
 
   const handleQuickAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,7 +126,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
       kind: 'finance',
       folderId: null,
       title: counterparty.trim(),
-      tags: [entryType],
+      tags: [entryType, currency],
       favorite: false,
       notes: note.trim() || undefined,
       createdAt: now,
@@ -138,9 +169,9 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
     });
   };
 
-  const handleRecordPartialPay = (item: VaultItem) => {
+  const handleRecordPartialPay = (item: VaultItem, overrideAmt?: number) => {
     const f = item.finance!;
-    const add = Number.parseFloat(partialAmountStr.replace(/,/g, ''));
+    const add = overrideAmt ?? Number.parseFloat(partialAmountStr.replace(/,/g, ''));
     if (!Number.isFinite(add) || add <= 0) return;
     const nextPaid = Math.min(f.amount, (f.paidAmount || 0) + add);
     const settled = nextPaid >= f.amount;
@@ -154,51 +185,102 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
     setPartialAmountStr('');
   };
 
+  const startEditing = (item: VaultItem) => {
+    const f = item.finance!;
+    setEditingId(item.id);
+    setEditWho(f.counterparty || item.title);
+    setEditAmount(String(f.amount));
+    setEditNote(f.note || '');
+    setPartialPayId(null);
+  };
+
+  const saveEdit = (item: VaultItem) => {
+    const f = item.finance!;
+    const amt = Number.parseFloat(editAmount.replace(/,/g, ''));
+    if (!editWho.trim() || !Number.isFinite(amt) || amt <= 0) return;
+    retroSfx.success();
+    onUpdateItem({
+      ...item,
+      title: editWho.trim(),
+      notes: editNote.trim() || undefined,
+      updatedAt: new Date().toISOString(),
+      finance: {
+        ...f,
+        counterparty: editWho.trim(),
+        amount: amt,
+        note: editNote.trim() || undefined,
+        settled: (f.paidAmount || 0) >= amt ? true : f.settled,
+      },
+    });
+    setEditingId(null);
+  };
+
+  const quickChips = QUICK_AMOUNTS[currency] || [10, 25, 50, 100];
+
   return (
-    <div className="flex-1 overflow-auto px-7 py-6 mv-section-enter">
-      <div className="max-w-4xl mx-auto space-y-6">
-        {/* Editorial Header & Live Totals */}
+    <div className="flex-1 overflow-auto px-7 py-6">
+      <div className="max-w-4xl mx-auto space-y-5">
+        {/* Clean Header & Per-Currency Live Balances */}
         <header className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-white/[0.08]">
           <div>
             <h1 className="mv-font-display text-xl font-bold text-white m-0 tracking-tight">
               Money &amp; Debt
             </h1>
             <p className="text-xs text-[var(--mv-text-muted)] mt-1 mb-0">
-              Private encrypted ledger — track who owes you, what you owe, and cash reserves.
+              Encrypted personal ledger · Default currency IQD · Syncs with Android
             </p>
           </div>
-          <div className="flex items-center gap-5 font-mono tabular-nums text-xs">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--mv-text-muted)]">
-                Owed to Me
+          {primaryBalance && (
+            <div className="flex items-center gap-5 font-mono tabular-nums text-xs">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-[var(--mv-text-muted)]">
+                  Owed to Me
+                </div>
+                <div className="text-sm font-bold text-emerald-400">
+                  +{formatMoney(primaryBalance.owedToMe, primaryBalance.currency)}
+                </div>
               </div>
-              <div className="text-sm font-bold text-emerald-400">
-                +{formatMoney(summary.owedToMe, summary.currency)}
+              <div className="w-px h-7 bg-white/[0.08]" />
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-[var(--mv-text-muted)]">
+                  I Owe
+                </div>
+                <div className="text-sm font-bold text-rose-400">
+                  -{formatMoney(primaryBalance.iOwe, primaryBalance.currency)}
+                </div>
+              </div>
+              <div className="w-px h-7 bg-white/[0.08]" />
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-[var(--mv-text-muted)]">
+                  Net
+                </div>
+                <div className="text-sm font-bold text-white">
+                  {primaryBalance.net >= 0 ? '+' : ''}
+                  {formatMoney(primaryBalance.net, primaryBalance.currency)}
+                </div>
               </div>
             </div>
-            <div className="w-px h-7 bg-white/[0.08]" />
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--mv-text-muted)]">
-                I Owe
-              </div>
-              <div className="text-sm font-bold text-rose-400">
-                -{formatMoney(summary.iOwe, summary.currency)}
-              </div>
-            </div>
-            <div className="w-px h-7 bg-white/[0.08]" />
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--mv-text-muted)]">
-                Net Position
-              </div>
-              <div className="text-sm font-bold text-white">
-                {summary.net >= 0 ? '+' : ''}
-                {formatMoney(summary.net, summary.currency)}
-              </div>
-            </div>
-          </div>
+          )}
         </header>
 
-        {/* 3-Second Quick-Add Strip */}
+        {/* Secondary currencies strip if user mixes IQD + USD etc. */}
+        {balancesByCurrency.length > 1 && (
+          <div className="flex flex-wrap gap-2 text-[11px] font-mono tabular-nums">
+            {balancesByCurrency.slice(1).map((b) => (
+              <div
+                key={b.currency}
+                className="px-3 py-1 rounded-lg border border-white/[0.08] bg-black/35 text-[var(--mv-text-muted)]"
+              >
+                <span className="text-white font-semibold">{b.currency}:</span>{' '}
+                <span className="text-emerald-400">+{b.owedToMe.toLocaleString()}</span> ·{' '}
+                <span className="text-rose-400">-{b.iOwe.toLocaleString()}</span> · Net{' '}
+                <span className="text-white">{b.net.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Ultra-Smooth Quick-Add Strip */}
         <form onSubmit={handleQuickAdd} className="mv-glass p-4 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             {(
@@ -242,8 +324,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
               className="mv-input sm:col-span-5"
               placeholder={
                 entryType === 'cash'
-                  ? 'Label (e.g. Emergency Cash, Safe)'
-                  : 'Person or place (e.g. Omar, Rent)'
+                  ? 'Label (e.g. Safe Cash, Savings)'
+                  : 'Person or place (e.g. Ali, Phone Repair)'
               }
               value={counterparty}
               onChange={(e) => setCounterparty(e.target.value)}
@@ -252,9 +334,9 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
             <input
               type="number"
               step="any"
-              min="0.01"
+              min="1"
               className="mv-input sm:col-span-3 font-mono tabular-nums"
-              placeholder="Amount"
+              placeholder={currency === 'IQD' ? 'Amount (e.g. 25000)' : 'Amount'}
               value={amountStr}
               onChange={(e) => setAmountStr(e.target.value)}
               required
@@ -279,6 +361,30 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
             </button>
           </div>
 
+          {/* 1-Click Quick Amount Stack Chips */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10.5px] text-[var(--mv-text-muted)] mr-1">Quick add:</span>
+            {quickChips.map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => handleBumpAmount(v)}
+                className="px-2 py-0.5 rounded-md border border-white/[0.08] bg-black/40 hover:border-[var(--mv-primary)]/50 text-[11px] font-mono text-[var(--mv-text-muted)] hover:text-white transition-colors tabular-nums"
+              >
+                +{v.toLocaleString()}
+              </button>
+            ))}
+            {amountStr && (
+              <button
+                type="button"
+                onClick={() => setAmountStr('')}
+                className="px-2 py-0.5 text-[10.5px] text-rose-400 hover:underline"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
           {showOptional && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <input
@@ -289,7 +395,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
               />
               <input
                 className="mv-input text-xs"
-                placeholder="Short note (e.g. Dinner split, laptop loan)"
+                placeholder="Short note (optional)"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
@@ -297,9 +403,9 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
           )}
         </form>
 
-        {/* Filter Tabs */}
+        {/* Filter & Search Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 ['all', `Active (${financeItems.filter((i) => !i.finance?.settled).length})`],
@@ -326,6 +432,19 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
               </button>
             ))}
           </div>
+
+          <div className="relative">
+            <Search
+              size={13}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--mv-text-muted)] pointer-events-none"
+            />
+            <input
+              className="mv-input py-1 pl-8 pr-3 text-xs w-44"
+              placeholder="Search person..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
         </div>
 
         {/* Clean Ledger List */}
@@ -334,7 +453,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
             <Coins size={24} className="mx-auto text-[var(--mv-text-muted)] opacity-60" />
             <div className="text-sm font-semibold text-white">No entries here yet</div>
             <div className="text-xs text-[var(--mv-text-muted)]">
-              Type a name and amount above to add an encrypted debt or cash note in 2 seconds.
+              Enter a person and tap a quick IQD chip above to log an entry in 2 seconds.
             </div>
           </div>
         ) : (
@@ -402,8 +521,12 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <div className={`font-mono text-sm font-bold tabular-nums ${f.settled ? 'text-[var(--mv-text-muted)]' : accentClass}`}>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        className={`font-mono text-sm font-bold tabular-nums ${
+                          f.settled ? 'text-[var(--mv-text-muted)]' : accentClass
+                        }`}
+                      >
                         {isOwed ? '+' : isIOwe ? '-' : ''}
                         {formatMoney(f.settled ? f.amount : remaining, f.currency)}
                       </div>
@@ -414,6 +537,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                           className="mv-btn py-1 px-2.5 text-xs"
                           onClick={() => {
                             setPartialPayId((cur) => (cur === item.id ? null : item.id));
+                            setEditingId(null);
                             setPartialAmountStr('');
                           }}
                         >
@@ -423,9 +547,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
 
                       <button
                         type="button"
-                        className={`mv-btn py-1 px-2.5 text-xs ${
-                          f.settled ? '' : 'mv-btn-primary'
-                        }`}
+                        className={`mv-btn py-1 px-2.5 text-xs ${f.settled ? '' : 'mv-btn-primary'}`}
                         onClick={() => handleToggleSettled(item)}
                       >
                         {f.settled ? (
@@ -437,6 +559,15 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                             <CheckCircle2 size={12} /> Settled
                           </>
                         )}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="p-1.5 rounded-lg text-[var(--mv-text-muted)] hover:text-white hover:bg-white/[0.05] transition-colors"
+                        onClick={() => startEditing(item)}
+                        title="Edit entry"
+                      >
+                        <Edit3 size={14} />
                       </button>
 
                       <button
@@ -460,23 +591,30 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                   )}
 
                   {partialPayId === item.id && (
-                    <div className="flex items-center gap-2 pt-1 border-t border-white/[0.07]">
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.07]">
                       <input
                         type="number"
                         step="any"
-                        min="0.01"
-                        className="mv-input py-1 text-xs font-mono w-40"
-                        placeholder={`Partial (${f.currency})`}
+                        min="1"
+                        className="mv-input py-1 text-xs font-mono w-36"
+                        placeholder={`Amount (${f.currency})`}
                         value={partialAmountStr}
                         onChange={(e) => setPartialAmountStr(e.target.value)}
                         autoFocus
                       />
                       <button
                         type="button"
+                        className="mv-btn py-1 px-2.5 text-xs"
+                        onClick={() => handleRecordPartialPay(item, Math.round(remaining / 2))}
+                      >
+                        Half ({formatMoney(Math.round(remaining / 2), f.currency)})
+                      </button>
+                      <button
+                        type="button"
                         className="mv-btn mv-btn-primary py-1 px-3 text-xs"
                         onClick={() => handleRecordPartialPay(item)}
                       >
-                        Record Payment
+                        Record
                       </button>
                       <button
                         type="button"
@@ -485,6 +623,47 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                       >
                         Cancel
                       </button>
+                    </div>
+                  )}
+
+                  {editingId === item.id && (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-white/[0.07]">
+                      <input
+                        className="mv-input py-1 text-xs sm:col-span-4"
+                        value={editWho}
+                        onChange={(e) => setEditWho(e.target.value)}
+                        placeholder="Person / label"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        className="mv-input py-1 text-xs font-mono sm:col-span-3"
+                        value={editAmount}
+                        onChange={(e) => setEditAmount(e.target.value)}
+                        placeholder="Total amount"
+                      />
+                      <input
+                        className="mv-input py-1 text-xs sm:col-span-3"
+                        value={editNote}
+                        onChange={(e) => setEditNote(e.target.value)}
+                        placeholder="Note"
+                      />
+                      <div className="flex gap-1.5 sm:col-span-2">
+                        <button
+                          type="button"
+                          className="mv-btn mv-btn-primary py-1 px-2.5 text-xs flex-1"
+                          onClick={() => saveEdit(item)}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="mv-btn mv-btn-ghost py-1 px-2 text-xs"
+                          onClick={() => setEditingId(null)}
+                        >
+                          ×
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

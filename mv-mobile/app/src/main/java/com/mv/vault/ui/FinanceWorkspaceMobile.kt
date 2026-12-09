@@ -23,12 +23,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mv.vault.data.MvFinancePayload
 import com.mv.vault.data.MvItem
+import java.text.NumberFormat
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 
 private fun fmtMoney(amount: Double, currency: String): String {
-    val clean = if (amount % 1.0 == 0.0) amount.toLong().toString() else "%.2f".format(amount)
-    return "$clean $currency"
+    val nf = NumberFormat.getNumberInstance(Locale.US).apply {
+        maximumFractionDigits = if (currency == "IQD") 0 else 2
+        minimumFractionDigits = 0
+    }
+    return "${nf.format(amount)} $currency"
 }
 
 @Composable
@@ -42,18 +47,20 @@ fun FinanceWorkspaceMobile(
     var entryType by remember { mutableStateOf("owed-to-me") }
     var who by remember { mutableStateOf("") }
     var amountStr by remember { mutableStateOf("") }
-    var currency by remember { mutableStateOf("USD") }
+    var currency by remember { mutableStateOf("IQD") }
     var filter by remember { mutableStateOf("all") }
     var partialTarget by remember { mutableStateOf<MvItem?>(null) }
     var partialText by remember { mutableStateOf("") }
 
-    val currencies = listOf("USD", "SAR", "AED", "EGP", "EUR", "GBP", "JOD")
-    val primaryCurr = items.firstOrNull()?.finance?.currency ?: currency
-    val owedToMe = items.filter { it.finance?.settled == false && it.finance.entryType == "owed-to-me" }
+    val currencies = listOf("IQD", "USD", "EUR", "SAR", "AED", "JOD", "EGP")
+    val quickChips = if (currency == "IQD") listOf(5000, 10000, 25000, 50000) else listOf(10, 25, 50, 100)
+
+    val primaryCurr = items.firstOrNull { it.finance?.settled == false }?.finance?.currency ?: currency
+    val owedToMe = items.filter { it.finance?.settled == false && it.finance.currency == primaryCurr && it.finance.entryType == "owed-to-me" }
         .sumOf { (it.finance!!.amount - it.finance.paidAmount).coerceAtLeast(0.0) }
-    val iOwe = items.filter { it.finance?.settled == false && it.finance.entryType == "i-owe" }
+    val iOwe = items.filter { it.finance?.settled == false && it.finance.currency == primaryCurr && it.finance.entryType == "i-owe" }
         .sumOf { (it.finance!!.amount - it.finance.paidAmount).coerceAtLeast(0.0) }
-    val cashTotal = items.filter { it.finance?.settled == false && it.finance.entryType == "cash" }
+    val cashTotal = items.filter { it.finance?.settled == false && it.finance.currency == primaryCurr && it.finance.entryType == "cash" }
         .sumOf { (it.finance!!.amount - it.finance.paidAmount).coerceAtLeast(0.0) }
     val net = owedToMe + cashTotal - iOwe
 
@@ -69,7 +76,7 @@ fun FinanceWorkspaceMobile(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Compact Balance Summary
@@ -86,21 +93,21 @@ fun FinanceWorkspaceMobile(
                 ) {
                     Column {
                         Text("OWED TO ME", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("+${fmtMoney(owedToMe, primaryCurr)}", color = palette.primary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                        Text("+${fmtMoney(owedToMe, primaryCurr)}", color = palette.primary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     }
                     Column {
                         Text("I OWE", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("-${fmtMoney(iOwe, primaryCurr)}", color = palette.danger, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                        Text("-${fmtMoney(iOwe, primaryCurr)}", color = palette.danger, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("NET", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${if (net >= 0) "+" else ""}${fmtMoney(net, primaryCurr)}", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                        Text("${if (net >= 0) "+" else ""}${fmtMoney(net, primaryCurr)}", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     }
                 }
             }
         }
 
-        // Ultra-Fast 3-Field Quick-Add Card
+        // Smooth 3-Field Quick-Add Card with IQD Quick-Stack Chips
         item {
             Surface(
                 color = palette.panel.copy(alpha = 0.94f),
@@ -130,7 +137,7 @@ fun FinanceWorkspaceMobile(
                         OutlinedTextField(
                             value = amountStr,
                             onValueChange = { amountStr = it },
-                            label = { Text("Amount") },
+                            label = { Text("Amount ($currency)") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
@@ -145,7 +152,7 @@ fun FinanceWorkspaceMobile(
                                     kind = "finance",
                                     folderId = null,
                                     title = who.trim(),
-                                    tags = listOf(entryType),
+                                    tags = listOf(entryType, currency),
                                     favorite = false,
                                     notes = "",
                                     createdAt = now,
@@ -172,6 +179,21 @@ fun FinanceWorkspaceMobile(
                             Text("Add", fontWeight = FontWeight.Bold)
                         }
                     }
+
+                    // 1-Tap Quick Amount Stack Chips (IQD / USD)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(quickChips) { amt ->
+                            AssistChip(
+                                onClick = {
+                                    val cur = amountStr.toDoubleOrNull() ?: 0.0
+                                    val next = (cur + amt).toLong()
+                                    amountStr = next.toString()
+                                },
+                                label = { Text("+${NumberFormat.getNumberInstance(Locale.US).format(amt)}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace) }
+                            )
+                        }
+                    }
+
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(currencies) { c ->
                             FilterChip(
@@ -208,7 +230,7 @@ fun FinanceWorkspaceMobile(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "No entries yet — add who owes you or what you owe above.",
+                        "No entries yet — enter a name and tap a quick IQD chip above.",
                         color = palette.muted,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(20.dp)
@@ -262,7 +284,7 @@ fun FinanceWorkspaceMobile(
                                 color = if (f.settled) palette.muted else accent,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 15.sp
+                                fontSize = 14.5.sp
                             )
                         }
 
@@ -310,19 +332,29 @@ fun FinanceWorkspaceMobile(
 
     val pt = partialTarget
     if (pt != null && pt.finance != null) {
+        val rem = (pt.finance.amount - pt.finance.paidAmount).coerceAtLeast(0.0)
         AlertDialog(
             onDismissRequest = { partialTarget = null },
             containerColor = palette.panel,
             title = { Text("Record Partial Payment", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
-                OutlinedTextField(
-                    value = partialText,
-                    onValueChange = { partialText = it },
-                    label = { Text("Amount (${pt.finance.currency})") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = partialText,
+                        onValueChange = { partialText = it },
+                        label = { Text("Amount (${pt.finance.currency})") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = { partialText = (rem / 2.0).toLong().coerceAtLeast(1L).toString() },
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Pay Half (${fmtMoney(rem / 2.0, pt.finance.currency)})", color = palette.primaryBright, fontSize = 12.5.sp)
+                    }
+                }
             },
             confirmButton = {
                 Button(

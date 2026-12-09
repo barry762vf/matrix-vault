@@ -98,6 +98,25 @@ const api: MvElectronApi = {
     ipcRenderer.on('mv:drop-event', listener);
     return () => ipcRenderer.removeListener('mv:drop-event', listener);
   },
+  mvChatStart: () => ipcRenderer.invoke('mv:chatStart'),
+  mvChatStop: () => ipcRenderer.invoke('mv:chatStop'),
+  mvChatGetState: () => ipcRenderer.invoke('mv:chatGetState'),
+  mvChatUpdateProfile: (patch) => ipcRenderer.invoke('mv:chatUpdateProfile', patch),
+  mvChatDiscoverIp: (args) => ipcRenderer.invoke('mv:chatDiscoverIp', args),
+  mvChatStartWithPeer: (peerId) => ipcRenderer.invoke('mv:chatStartWithPeer', peerId),
+  mvChatAccept: (chatId) => ipcRenderer.invoke('mv:chatAccept', chatId),
+  mvChatDecline: (chatId) => ipcRenderer.invoke('mv:chatDecline', chatId),
+  mvChatSendText: (args) => ipcRenderer.invoke('mv:chatSendText', args),
+  mvChatSendVaultItems: (args) => ipcRenderer.invoke('mv:chatSendVaultItems', args),
+  mvChatSaveSharedItems: (args) => ipcRenderer.invoke('mv:chatSaveSharedItems', args),
+  mvChatSetTtl: (args) => ipcRenderer.invoke('mv:chatSetTtl', args),
+  mvChatBurn: (chatId) => ipcRenderer.invoke('mv:chatBurn', chatId),
+  onMvChatUpdate: (callback) => {
+    const listener = (_evt: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) =>
+      callback(state);
+    ipcRenderer.on('mv:chat-update', listener);
+    return () => ipcRenderer.removeListener('mv:chat-update', listener);
+  },
   checkForUpdates: () => ipcRenderer.invoke('mv:checkForUpdates'),
   installUpdate: (check) => ipcRenderer.invoke('mv:installUpdate', check),
   onUpdateProgress: (callback) => {

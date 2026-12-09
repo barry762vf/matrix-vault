@@ -1,4 +1,5 @@
 import type {
+  ChatProfile,
   ImportResult,
   ImportTransferMode,
   IntegrityAuditReport,
@@ -10,8 +11,11 @@ import type {
   VaultManifest,
 } from './types';
 import type { IncomingDropOffer, MvDropSessionInfo } from '../main/sync/mvDropServer';
+import type { ChatSessionSnapshot, MvChatServer, NearbyChatPeer } from '../main/sync/mvChatServer';
 import type { MvDropSyncDirection } from './mvDropCrypto';
 import type { GitHubUpdateCheckResult, MvUpdateProgressEvent } from './updater';
+
+export type MvChatState = ReturnType<MvChatServer['getState']>;
 
 export interface MvElectronApi {
   listVaults(): Promise<KnownVaultEntry[]>;
@@ -162,6 +166,23 @@ export interface MvElectronApi {
   }): Promise<{ importedItems: number; importedFolders: number; manifest: VaultManifest }>;
   mvDropDeclineOffer(offerId: string): Promise<void>;
   onMvDropEvent(callback: (event: string, payload?: unknown) => void): () => void;
+  mvChatStart(): Promise<MvChatState>;
+  mvChatStop(): Promise<void>;
+  mvChatGetState(): Promise<MvChatState>;
+  mvChatUpdateProfile(patch: Partial<ChatProfile>): Promise<ChatProfile>;
+  mvChatDiscoverIp(args: { ip: string; port: number }): Promise<NearbyChatPeer>;
+  mvChatStartWithPeer(peerId: string): Promise<ChatSessionSnapshot>;
+  mvChatAccept(chatId: string): Promise<ChatSessionSnapshot>;
+  mvChatDecline(chatId: string): Promise<void>;
+  mvChatSendText(args: { chatId: string; text: string; ttlSec?: number }): Promise<void>;
+  mvChatSendVaultItems(args: { chatId: string; itemIds: string[] }): Promise<void>;
+  mvChatSaveSharedItems(args: {
+    chatId: string;
+    msgId: string;
+  }): Promise<{ savedCount: number; manifest: VaultManifest }>;
+  mvChatSetTtl(args: { chatId: string; ttlSec: number }): Promise<void>;
+  mvChatBurn(chatId: string): Promise<void>;
+  onMvChatUpdate(callback: (state: MvChatState) => void): () => void;
   checkForUpdates(): Promise<GitHubUpdateCheckResult>;
   installUpdate(check: GitHubUpdateCheckResult): Promise<{ ok: boolean; message: string }>;
   onUpdateProgress(callback: (ev: MvUpdateProgressEvent) => void): () => void;

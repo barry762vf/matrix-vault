@@ -28,6 +28,16 @@ import { encryptBufferToBlobFile, decryptBlobRange } from '../src/main/crypto/va
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { MvDropServer } from '../src/main/sync/mvDropServer';
+import { MvChatServer } from '../src/main/sync/mvChatServer';
+import {
+  advanceChatRatchet,
+  computeChatSafetyFingerprint,
+  decryptChatPacket,
+  deriveChatRootKey,
+  deriveInitialChainKey,
+  encryptChatPacket,
+  generateChatEcdhKeyPair,
+} from '../src/shared/mvChatCrypto';
 
 const tempDirs: string[] = [];
 
@@ -877,6 +887,124 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
     } finally {
       host.stopSession();
       client.stopSession();
+    }
+  });
+
+  it('runs end-to-end offline MV Secret Chat (ECDH P-256 + Forward-Secret Ratchet + Vault QuickShare + Mutual Burn)', async () => {
+    // 1. Unit-verify forward-secret chain ratchet + AES-256-GCM tamper rejection
+    const kpA = generateChatEcdhKeyPair();
+    const kpB = generateChatEcdhKeyPair();
+    const salt = crypto.randomBytes(16).toString('base64');
+    const cid = 'chat-crypto-test';
+    const rootA = deriveChatRootKey(kpA.privateKey, kpB.publicKeySpkiBase64, salt, cid);
+    const rootB = deriveChatRootKey(kpB.privateKey, kpA.publicKeySpkiBase64, salt, cid);
+    expect(rootA.equals(rootB)).toBe(true);
+    expect(computeChatSafetyFingerprint(rootA, cid)).toEqual(computeChatSafetyFingerprint(rootB, cid));
+
+    const sendChain = deriveInitialChainKey(rootA, 'alice');
+    const recvChain = deriveInitialChainKey(rootB, 'alice');
+    const s0 = advanceChatRatchet(sendChain, 0);
+    // Verify old chain key was zeroed in RAM
+    expect(sendChain.every((b) => b === 0)).toBe(true);
+    const pkt0 = encryptChatPacket(s0.msgKey, cid, 'alice', 0, {
+      msgId: 'm0',
+      kind: 'text',
+      text: 'Zero-cloud secret',
+      sentAt: new Date().toISOString(),
+    });
+    const r0 = advanceChatRatchet(recvChain, 0);
+    expect(decryptChatPacket(r0.msgKey, pkt0).text).toBe('Zero-cloud secret');
+
+    // Tampering with seq/AAD must fail decryption
+    const s1 = advanceChatRatchet(s0.nextChainKey, 1);
+    const pkt1 = encryptChatPacket(s1.msgKey, cid, 'alice', 1, {
+      msgId: 'm1',
+      kind: 'text',
+      text: 'Tamper check',
+      sentAt: new Date().toISOString(),
+    });
+    const r1 = advanceChatRatchet(r0.nextChainKey, 1);
+    expect(() => decryptChatPacket(r1.msgKey, { ...pkt1, seq: 99 })).toThrow();
+
+    // 2. Full end-to-end PC <-> PC MvChatServer handshake, messaging, Vault QuickShare & Mutual Burn
+    const rootDirA = await makeTempDir();
+    const rootDirB = await makeTempDir();
+    const mgrA = new VaultManager(path.join(rootDirA, 'idx.json'), 16384);
+    const mgrB = new VaultManager(path.join(rootDirB, 'idx.json'), 16384);
+    await mgrA.createVault(path.join(rootDirA, 'a.mvault'), 'ALICE', 'AlicePass!2026');
+    await mgrB.createVault(path.join(rootDirB, 'b.mvault'), 'BOB', 'BobPass!2026');
+
+    const mA = mgrA.getManifest();
+    mA.items.push({
+      id: 'itm-iqd-chat-1',
+      kind: 'finance',
+      folderId: null,
+      title: 'Omar — Dinner Split',
+      tags: ['iqd'],
+      favorite: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      finance: {
+        entryType: 'owed-to-me',
+        counterparty: 'Omar',
+        amount: 25000,
+        currency: 'IQD',
+        settled: false,
+      },
+    });
+    await mgrA.saveManifest(mA);
+
+    const chatA = new MvChatServer(mgrA, () => {});
+    const chatB = new MvChatServer(mgrB, () => {});
+    try {
+      const stateA = await chatA.start();
+      const stateB = await chatB.start();
+      await chatA.updateProfile({ displayName: 'Alice', handle: '@alice' });
+      await chatB.updateProfile({ displayName: 'Bob', handle: '@bob' });
+
+      // Direct loopback discovery (works even in isolated test environments)
+      const discoveredB = await chatA.discoverManualIp('127.0.0.1', stateB.port);
+      expect(discoveredB.displayName).toBe('Bob');
+
+      // Invite & Accept
+      const pending = await chatA.startChatWithPeer(discoveredB.profileId);
+      expect(pending.status).toBe('pending-outgoing');
+      const incoming = chatB.getState().sessions.find((s) => s.chatId === pending.chatId);
+      expect(incoming?.status).toBe('pending-incoming');
+
+      const acceptedB = await chatB.acceptIncomingChat(pending.chatId);
+      const activeA = chatA.getState().sessions.find((s) => s.chatId === pending.chatId)!;
+      expect(acceptedB.status).toBe('active');
+      expect(activeA.status).toBe('active');
+      expect(activeA.safetyCode).toBe(acceptedB.safetyCode);
+      expect(activeA.identiconHex).toBe(acceptedB.identiconHex);
+
+      // Bidirectional ratcheted messages
+      await chatA.sendTextMessage(pending.chatId, 'Hello Bob offline!', 60);
+      await chatB.sendTextMessage(pending.chatId, 'Received Alice — verified!');
+      const msgsA = chatA.getState().sessions[0].messages;
+      const msgsB = chatB.getState().sessions[0].messages;
+      expect(msgsB.some((m) => m.text === 'Hello Bob offline!' && m.expiresAtMs)).toBe(true);
+      expect(msgsA.some((m) => m.text === 'Received Alice — verified!')).toBe(true);
+
+      // Encrypted Vault QuickShare inside Secret Chat -> 1-tap Save to Vault
+      await chatA.sendVaultItems(pending.chatId, ['itm-iqd-chat-1']);
+      const shareMsg = chatB
+        .getState()
+        .sessions[0].messages.find((m) => m.kind === 'vault-share');
+      expect(shareMsg?.vaultShareMeta?.itemCount).toBe(1);
+      const saved = await chatB.saveSharedItemsToVault(pending.chatId, shareMsg!.msgId);
+      expect(saved.savedCount).toBe(1);
+      expect(mgrB.getManifest().items.some((i) => i.title === 'Omar — Dinner Split')).toBe(true);
+
+      // Mutual Burn destroys the session on BOTH PCs immediately
+      await chatA.burnChat(pending.chatId);
+      expect(chatA.getState().sessions).toHaveLength(0);
+      expect(chatB.getState().sessions).toHaveLength(0);
+      expect(stateA.port).toBeGreaterThan(0);
+    } finally {
+      chatA.stop();
+      chatB.stop();
     }
   });
 });

@@ -160,7 +160,7 @@ data class MvFinancePayload(
     val counterparty: String = "",
     val amount: Double = 0.0,
     val paidAmount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = "IQD",
     val settled: Boolean = false,
     val dueDate: String = "",
     val note: String = ""
@@ -182,7 +182,7 @@ data class MvFinancePayload(
             counterparty = o.optString("counterparty"),
             amount = o.optDouble("amount", 0.0),
             paidAmount = o.optDouble("paidAmount", 0.0),
-            currency = o.optString("currency", "USD").ifBlank { "USD" },
+            currency = o.optString("currency", "IQD").ifBlank { "IQD" },
             settled = o.optBoolean("settled", false),
             dueDate = o.optString("dueDate"),
             note = o.optString("note")
