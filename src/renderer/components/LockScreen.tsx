@@ -34,6 +34,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [selectedVaultPath, setSelectedVaultPath] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [quickPinEnabled, setQuickPinEnabled] = useState(false);
+  const [useQuickPin, setUseQuickPin] = useState(false);
+  const [quickPin, setQuickPin] = useState('');
 
   const [newVaultName, setNewVaultName] = useState('Personal Vault');
   const [newVaultParentDir, setNewVaultParentDir] = useState('');
@@ -65,6 +68,25 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     loadVaults().catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!selectedVaultPath) {
+      setQuickPinEnabled(false);
+      setUseQuickPin(false);
+      return;
+    }
+    window.mvApi
+      .quickUnlockStatus(selectedVaultPath)
+      .then((st) => {
+        setQuickPinEnabled(st.available && st.enabled);
+        setUseQuickPin(st.available && st.enabled);
+        setQuickPin('');
+      })
+      .catch(() => {
+        setQuickPinEnabled(false);
+        setUseQuickPin(false);
+      });
+  }, [selectedVaultPath]);
+
   const runUnlockFlow = async (
     label: string,
     action: () => Promise<UnlockResult & { streamToken: string }>
@@ -79,6 +101,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       retroSfx.unlock();
       await new Promise((r) => setTimeout(r, 140));
       setPassword('');
+      setQuickPin('');
       setMasterPwd('');
       setMasterPwdConfirm('');
       setDuressPwd('');
@@ -96,6 +119,25 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     e.preventDefault();
     if (!selectedVaultPath) {
       setError('Select a vault folder to unlock.');
+      return;
+    }
+    if (useQuickPin && quickPinEnabled) {
+      await runUnlockFlow('Verifying Windows Quick PIN...', async () => {
+        try {
+          return await window.mvApi.unlockVaultWithPin({
+            vaultDir: selectedVaultPath,
+            pin: quickPin,
+          });
+        } catch (err) {
+          const st = await window.mvApi.quickUnlockStatus(selectedVaultPath).catch(() => null);
+          if (st && !st.enabled) {
+            setQuickPinEnabled(false);
+            setUseQuickPin(false);
+          }
+          setQuickPin('');
+          throw err;
+        }
+      });
       return;
     }
     await runUnlockFlow('Verifying master key...', () =>
@@ -302,27 +344,56 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--mv-text-muted)]">
-                  Master Password
-                </label>
-                <div className="relative">
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-medium text-[var(--mv-text-muted)]">
+                    {useQuickPin && quickPinEnabled ? 'Quick-Unlock PIN' : 'Master Password'}
+                  </label>
+                  {quickPinEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseQuickPin((v) => !v);
+                        setError(null);
+                      }}
+                      className="text-[11px] font-medium text-[var(--mv-primary)] hover:underline"
+                    >
+                      {useQuickPin ? 'Use Master Password' : 'Use Quick PIN'}
+                    </button>
+                  )}
+                </div>
+
+                {useQuickPin && quickPinEnabled ? (
                   <input
-                    type={showPassword ? 'text' : 'password'}
-                    className="mv-input w-full pr-10 py-2.5"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    className="mv-input w-full py-2.5 text-center font-mono tracking-[0.35em] text-base"
+                    value={quickPin}
+                    onChange={(e) => setQuickPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    placeholder="••••"
                     autoFocus
                     disabled={busy}
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--mv-text-muted)] hover:text-white p-1"
-                  >
-                    {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
+                ) : (
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      className="mv-input w-full pr-10 py-2.5"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      autoFocus
+                      disabled={busy}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--mv-text-muted)] hover:text-white p-1"
+                    >
+                      {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {error && (
@@ -333,10 +404,10 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
               <button
                 type="submit"
-                disabled={busy || !password}
+                disabled={busy || (useQuickPin && quickPinEnabled ? quickPin.length < 4 : !password)}
                 className="mv-btn mv-btn-primary w-full py-2.5 text-sm"
               >
-                <span>Unlock Vault</span>
+                <span>{useQuickPin && quickPinEnabled ? 'Unlock with PIN' : 'Unlock Vault'}</span>
                 <ArrowRight size={15} />
               </button>
             </form>

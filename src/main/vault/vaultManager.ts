@@ -959,6 +959,20 @@ export class VaultManager {
     await this.saveManifest();
   }
 
+  public getVaultPath(): string | null {
+    return this.session?.vaultPath ?? null;
+  }
+
+  public async verifyCurrentPassword(password: string): Promise<boolean> {
+    if (!this.session) return false;
+    const { header, role } = this.session;
+    for (const slot of header.slots) {
+      const dec = await tryDecryptKeySlot(password, slot, header.vaultId);
+      if (dec && dec.role === role) return true;
+    }
+    return false;
+  }
+
   public async changeCurrentPassword(currentPassword: string, newPassword: string): Promise<void> {
     if (!this.session) throw new Error('Vault is locked');
     if (!newPassword || newPassword.length < 4) {

@@ -13,6 +13,7 @@ import {
   decryptDropBundle,
   decryptOfflineDropFile,
   deriveDropSessionKey,
+  deriveTrustedRelayChannel,
   encodeMvSyncToken,
   encryptDropBundle,
   encryptOfflineDropFile,
@@ -24,9 +25,10 @@ import {
   type MvDropOfflineFile,
   type MvDropPayloadBundle,
   type MvDropSyncDirection,
+  type MvDropTrustedGrant,
   verifyPairProof,
 } from '../../shared/mvDropCrypto';
-import type { VaultFolder, VaultItem } from '../../shared/types';
+import type { TrustedSyncPeer, VaultFolder, VaultItem } from '../../shared/types';
 import type { VaultManager } from '../vault/vaultManager';
 
 export const MV_DROP_DEFAULT_PORT = 45821;
@@ -147,14 +149,14 @@ export function getRankedLocalIpv4Addresses(): string[] {
   return unique.length > 0 ? unique : ['127.0.0.1'];
 }
 
-function readJsonBody(req: http.IncomingMessage, maxBytes = 200 * 1024 * 1024): Promise<any> {
+function readJsonBody(req: http.IncomingMessage, maxBytes = 260 * 1024 * 1024): Promise<any> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     req.on('data', (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('Transfer exceeds 200 MB single-sync limit'));
+        reject(new Error('Transfer exceeds 260 MB encrypted frame limit'));
         req.destroy();
         return;
       }
@@ -187,6 +189,7 @@ export class MvDropServer {
   private keyPair: MvDropKeyPair | null = null;
   private sessionKey: Buffer | null = null;
   private pairedPeer: { deviceName: string; safetyCode: string; pairedAt: string } | null = null;
+  private activeTrustedPeerId: string | null = null;
   private lastSyncSummary: MvDropSessionInfo['lastSyncSummary'] = null;
   private failedAttempts = 0;
   private port = 0;
@@ -586,6 +589,7 @@ export class MvDropServer {
     clientDeviceName?: string;
     clientDirection?: MvDropSyncDirection;
     clientInventory?: MvDropInventoryEntry[];
+    trustedPeerId?: string;
   }): { status: number; body: Record<string, unknown> } {
     if (this.failedAttempts >= 5) {
       return {
@@ -599,15 +603,32 @@ export class MvDropServer {
       clientDeviceName,
       clientDirection,
       clientInventory,
+      trustedPeerId,
     } = body || {};
     if (!clientPubSpkiBase64 || !clientProofBase64) {
       return { status: 400, body: { ok: false, error: 'Missing ECDH handshake fields' } };
     }
 
+    let secretToUse = this.pairingCode;
+    let matchedPeerId: string | null = null;
+    if (trustedPeerId) {
+      const peers = this.vaultManager.getManifest().settings.trustedPeers || [];
+      const trusted = peers.find((p) => p.peerId === trustedPeerId);
+      if (!trusted) {
+        this.failedAttempts += 1;
+        return {
+          status: 403,
+          body: { ok: false, error: 'Device is no longer trusted — scan a fresh QR code.' },
+        };
+      }
+      secretToUse = trusted.trustedKeyBase64;
+      matchedPeerId = trusted.peerId;
+    }
+
     const derivedKey = deriveDropSessionKey(
       this.keyPair!.privateKey,
       clientPubSpkiBase64,
-      this.pairingCode,
+      secretToUse,
       this.sessionSaltBase64
     );
 
@@ -615,11 +636,20 @@ export class MvDropServer {
     if (!valid) {
       derivedKey.fill(0);
       this.failedAttempts += 1;
-      return { status: 403, body: { ok: false, error: 'Invalid Private Pairing Code' } };
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          error: trustedPeerId
+            ? 'Trusted device key mismatch — scan a fresh QR code.'
+            : 'Invalid Private Pairing Code',
+        },
+      };
     }
 
     if (this.sessionKey) this.sessionKey.fill(0);
     this.sessionKey = derivedKey;
+    this.activeTrustedPeerId = matchedPeerId;
     const safetyCode = computeSafetyCode(derivedKey, this.sessionId);
     this.pairedPeer = {
       deviceName: String(clientDeviceName || 'MV Device').slice(0, 60),
@@ -782,7 +812,7 @@ export class MvDropServer {
 
       for (const it of pcItemsForPeer) {
         if (it.kind === 'file' && it.file?.blobId && !blobs[it.file.blobId]) {
-          if ((it.file.size || 0) <= 25 * 1024 * 1024) {
+          if ((it.file.size || 0) <= 100 * 1024 * 1024) {
             const buf = await this.vaultManager.readBlobBuffer(it.file.blobId);
             blobs[it.file.blobId] = buf.toString('base64');
             buf.fill(0);
@@ -800,6 +830,12 @@ export class MvDropServer {
       }
     }
 
+    // Mint or refresh an encrypted 1-tap Trusted Device grant inside this AES-256-GCM reply!
+    const trustedGrant = await this.upsertTrustedPeerForHost(
+      phoneBundle.senderDeviceName || this.pairedPeer.deviceName,
+      deviceName
+    );
+
     const replyBundle: MvDropPayloadBundle = {
       protocol: 'MV-DROP-1',
       senderDeviceName: deviceName,
@@ -807,6 +843,7 @@ export class MvDropServer {
       folders: pcItemsForPeer.length > 0 ? activeFolders : [],
       items: pcItemsForPeer,
       blobs,
+      ...(trustedGrant ? { trustedGrant } : {}),
     };
 
     const replyEnvelope = encryptDropBundle(this.sessionKey, this.sessionId, replyBundle, true);
@@ -888,19 +925,89 @@ export class MvDropServer {
    * - All vault payloads (`s4-req` / `s5-res`) are strictly AES-256-GCM encrypted envelopes
    *   authenticated by mutual HMAC-SHA256 proof BEFORE vault data is ever transmitted.
    */
-  private startRelayLoop(deviceName: string): void {
-    this.stopRelayLoop();
-    if (!this.relayEnabled || !this.relayChannelId) return;
+  private async upsertTrustedPeerForHost(
+    peerName: string,
+    hostDeviceName: string
+  ): Promise<MvDropTrustedGrant | undefined> {
+    if (!this.vaultManager.isUnlocked()) return undefined;
+    const manifest = this.vaultManager.getManifest();
+    const peers = [...(manifest.settings.trustedPeers || [])];
+    const now = new Date().toISOString();
+    const existing = this.activeTrustedPeerId
+      ? peers.find((p) => p.peerId === this.activeTrustedPeerId)
+      : peers.find((p) => p.deviceName === peerName);
 
-    const abort = new AbortController();
-    this.relayAbort = abort;
-    const loopToken = ++this.relayLoopToken;
+    const peerId = existing?.peerId || `peer-${crypto.randomBytes(6).toString('hex')}`;
+    const trustedKeyBase64 = existing?.trustedKeyBase64 || crypto.randomBytes(32).toString('base64');
+    const updatedPeer: TrustedSyncPeer = {
+      peerId,
+      deviceName: peerName.slice(0, 60),
+      trustedKeyBase64,
+      lastIps: existing?.lastIps || [],
+      port: existing?.port || MV_DROP_DEFAULT_PORT,
+      btMac: existing?.btMac || null,
+      relayUrl: this.relayUrl,
+      pairedAt: existing?.pairedAt || now,
+      lastSyncedAt: now,
+    };
+
+    const nextPeers = [updatedPeer, ...peers.filter((p) => p.peerId !== peerId)].slice(0, 8);
+    manifest.settings.trustedPeers = nextPeers;
+    await this.vaultManager.saveManifest(manifest);
+
+    return {
+      peerId,
+      deviceName: hostDeviceName,
+      trustedKeyBase64,
+      ips: this.allLocalIps,
+      port: this.port,
+      btMac: this.btMac,
+      relayUrl: this.relayUrl,
+    };
+  }
+
+  private async saveTrustedGrantFromHost(grant: MvDropTrustedGrant): Promise<void> {
+    if (!this.vaultManager.isUnlocked() || !grant?.peerId || !grant?.trustedKeyBase64) return;
+    const manifest = this.vaultManager.getManifest();
+    const peers = [...(manifest.settings.trustedPeers || [])];
+    const now = new Date().toISOString();
+    const prev = peers.find((p) => p.peerId === grant.peerId);
+    const updated: TrustedSyncPeer = {
+      peerId: grant.peerId,
+      deviceName: String(grant.deviceName || 'MV Device').slice(0, 60),
+      trustedKeyBase64: grant.trustedKeyBase64,
+      lastIps: Array.isArray(grant.ips) ? grant.ips : prev?.lastIps || [],
+      port: grant.port && grant.port > 0 ? grant.port : prev?.port || MV_DROP_DEFAULT_PORT,
+      btMac: grant.btMac ?? prev?.btMac ?? null,
+      relayUrl: grant.relayUrl || prev?.relayUrl || MV_DROP_DEFAULT_RELAY,
+      pairedAt: prev?.pairedAt || now,
+      lastSyncedAt: now,
+    };
+    manifest.settings.trustedPeers = [
+      updated,
+      ...peers.filter((p) => p.peerId !== grant.peerId),
+    ].slice(0, 8);
+    await this.vaultManager.saveManifest(manifest);
+  }
+
+  public async forgetTrustedPeer(peerId: string): Promise<ReturnType<VaultManager['getManifest']>> {
+    if (!this.vaultManager.isUnlocked()) throw new Error('Vault is locked');
+    const manifest = this.vaultManager.getManifest();
+    manifest.settings.trustedPeers = (manifest.settings.trustedPeers || []).filter(
+      (p) => p.peerId !== peerId
+    );
+    await this.vaultManager.saveManifest(manifest);
+    return this.vaultManager.getManifest();
+  }
+
+  private spawnRelayChannelLoop(
+    ch: string,
+    deviceName: string,
+    abort: AbortController,
+    loopToken: number,
+    isPrimary: boolean
+  ): void {
     const base = this.relayUrl;
-    const ch = this.relayChannelId;
-
-    this.relayActive = true;
-    this.relayError = null;
-
     const sleepAbortable = (ms: number) =>
       new Promise<void>((resolve) => {
         if (abort.signal.aborted) {
@@ -926,7 +1033,6 @@ export class MvDropServer {
         this.relayEnabled
       ) {
         try {
-          // Step 0: Silently wait for Phone knock (zero data transferred while idle)
           const knockRaw = await this.relayFetchText(
             `${base}/mv1-${ch}-knock`,
             'GET',
@@ -934,8 +1040,10 @@ export class MvDropServer {
             120_000
           );
           if (abort.signal.aborted || this.relayLoopToken !== loopToken) break;
-          this.relayActive = true;
-          this.relayError = null;
+          if (isPrimary) {
+            this.relayActive = true;
+            this.relayError = null;
+          }
 
           let knockObj: { reqId?: string } = {};
           try {
@@ -946,7 +1054,6 @@ export class MvDropServer {
           const reqId = String(knockObj.reqId || '').trim();
           if (!/^[a-fA-F0-9]{8,40}$/.test(reqId)) continue;
 
-          // Step 1: Send ephemeral ECDH hello (public key + random salt only)
           await this.relayFetchText(
             `${base}/mv1-${ch}-s1-hello-${reqId}`,
             'POST',
@@ -955,7 +1062,6 @@ export class MvDropServer {
             this.buildHelloPayload(deviceName)
           );
 
-          // Step 2: Receive Phone ECDH pubkey + client HMAC proof
           const pairRaw = await this.relayFetchText(
             `${base}/mv1-${ch}-s2-pair-${reqId}`,
             'GET',
@@ -966,9 +1072,11 @@ export class MvDropServer {
             clientPubSpkiBase64?: string;
             clientProofBase64?: string;
             clientDeviceName?: string;
+            clientDirection?: MvDropSyncDirection;
+            clientInventory?: MvDropInventoryEntry[];
+            trustedPeerId?: string;
           };
 
-          // Step 3: Verify Private Pairing Code proof & send Host HMAC proof
           const pairRes = this.handlePairPayload(pairBody);
           await this.relayFetchText(
             `${base}/mv1-${ch}-s3-ack-${reqId}`,
@@ -981,7 +1089,6 @@ export class MvDropServer {
             continue;
           }
 
-          // Step 4: Receive Phone AES-256-GCM encrypted vault envelope
           const envRaw = await this.relayFetchText(
             `${base}/mv1-${ch}-s4-req-${reqId}`,
             'GET',
@@ -990,11 +1097,10 @@ export class MvDropServer {
           );
           const envelope = JSON.parse(envRaw) as MvDropEncryptedEnvelope;
 
-          // Step 5: Merge & send PC AES-256-GCM encrypted delta envelope
           const replyEnvelope = await this.handleSyncEnvelope(
             envelope,
             deviceName,
-            'Encrypted Relay'
+            isPrimary ? 'Encrypted Relay' : 'Trusted 1-Tap Relay'
           );
           await this.relayFetchText(
             `${base}/mv1-${ch}-s5-res-${reqId}`,
@@ -1007,16 +1113,42 @@ export class MvDropServer {
           if (abort.signal.aborted || this.relayLoopToken !== loopToken) break;
           const isTimeout = err instanceof Error && err.name === 'AbortError';
           if (!isTimeout) {
-            this.relayError =
-              err instanceof Error ? err.message : 'Relay connection interrupted';
+            if (isPrimary) {
+              this.relayError =
+                err instanceof Error ? err.message : 'Relay connection interrupted';
+            }
             await sleepAbortable(1800);
           }
         }
       }
-      if (this.relayLoopToken === loopToken) {
+      if (isPrimary && this.relayLoopToken === loopToken) {
         this.relayActive = false;
       }
     })();
+  }
+
+  private startRelayLoop(deviceName: string): void {
+    this.stopRelayLoop();
+    if (!this.relayEnabled || !this.relayChannelId) return;
+
+    const abort = new AbortController();
+    this.relayAbort = abort;
+    const loopToken = ++this.relayLoopToken;
+    this.relayActive = true;
+    this.relayError = null;
+
+    // 1. Primary one-time QR relay channel
+    this.spawnRelayChannelLoop(this.relayChannelId, deviceName, abort, loopToken, true);
+
+    // 2. Quiet deterministic trusted-peer relay channels (max 5) for 1-Tap Re-Sync without QR!
+    const trustedPeers = (this.vaultManager.getManifest().settings.trustedPeers || []).slice(0, 5);
+    for (const peer of trustedPeers) {
+      if (!peer.trustedKeyBase64) continue;
+      const tCh = deriveTrustedRelayChannel(peer.trustedKeyBase64);
+      if (tCh && tCh !== this.relayChannelId) {
+        this.spawnRelayChannelLoop(tCh, deviceName, abort, loopToken, false);
+      }
+    }
   }
 
   private stopRelayLoop(): void {
@@ -1362,7 +1494,7 @@ export class MvDropServer {
       const blobs: Record<string, string> = {};
       for (const it of itemsToSend) {
         if (it.kind === 'file' && it.file?.blobId && !blobs[it.file.blobId]) {
-          if ((it.file.size || 0) <= 25 * 1024 * 1024) {
+          if ((it.file.size || 0) <= 100 * 1024 * 1024) {
             const buf = await this.vaultManager.readBlobBuffer(it.file.blobId);
             blobs[it.file.blobId] = buf.toString('base64');
             buf.fill(0);
@@ -1457,6 +1589,9 @@ export class MvDropServer {
           allowReceive && (replyBundle.items?.length || 0) > 0
             ? await this.mergeBundleIntoVault(replyBundle)
             : 0;
+        if (replyBundle.trustedGrant) {
+          await this.saveTrustedGrantFromHost(replyBundle.trustedGrant);
+        }
         const safetyCode = computeSafetyCode(key, hello.sessionId);
 
         this.lastSyncSummary = {
@@ -1578,6 +1713,246 @@ export class MvDropServer {
     throw new Error(
       'Could not connect to the other device. Make sure Sync is open on both devices and try copying a fresh Sync Code.'
     );
+  }
+
+  /**
+   * 1-Tap Trusted Re-Sync (Zero QR Scan!):
+   * Authenticates directly with a previously paired peer's 256-bit trustedKey over Local LAN or deterministic Blind Relay.
+   */
+  public async syncWithTrustedPeer(args: {
+    peerId: string;
+    direction?: MvDropSyncDirection;
+  }): Promise<{
+    peerDeviceName: string;
+    connectedVia: string;
+    safetyCode: string;
+    sentItems: number;
+    receivedItems: number;
+    manifest: ReturnType<VaultManager['getManifest']>;
+  }> {
+    if (!this.vaultManager.isUnlocked()) {
+      throw new Error('Unlock your vault before syncing.');
+    }
+    const myManifest = this.vaultManager.getManifest();
+    const peer = (myManifest.settings.trustedPeers || []).find((p) => p.peerId === args.peerId);
+    if (!peer) {
+      throw new Error('Trusted device not found — scan a fresh QR code to pair again.');
+    }
+
+    const direction: MvDropSyncDirection = args.direction || 'both';
+    const myName = os.hostname() || 'MV-PC';
+    const myActiveItems = myManifest.items.filter((i) => !i.deletedAt);
+    const myInventory: MvDropInventoryEntry[] = myActiveItems.map((i) => ({
+      id: i.id,
+      updatedAt: i.updatedAt || '',
+    }));
+
+    const buildDiffBundle = async (needIds?: string[]): Promise<MvDropPayloadBundle> => {
+      const needSet = needIds ? new Set(needIds) : null;
+      const itemsToSend = needSet
+        ? myActiveItems.filter((it) => needSet.has(it.id))
+        : myActiveItems;
+      const blobs: Record<string, string> = {};
+      for (const it of itemsToSend) {
+        if (it.kind === 'file' && it.file?.blobId && !blobs[it.file.blobId]) {
+          if ((it.file.size || 0) <= 100 * 1024 * 1024) {
+            const buf = await this.vaultManager.readBlobBuffer(it.file.blobId);
+            blobs[it.file.blobId] = buf.toString('base64');
+            buf.fill(0);
+          }
+        }
+        if (it.kind === 'person' && it.person?.avatarBlobId && !blobs[it.person.avatarBlobId]) {
+          const buf = await this.vaultManager.readBlobBuffer(it.person.avatarBlobId);
+          blobs[it.person.avatarBlobId] = buf.toString('base64');
+          buf.fill(0);
+        }
+      }
+      return {
+        protocol: 'MV-DROP-1',
+        senderDeviceName: myName,
+        sentAt: new Date().toISOString(),
+        folders: itemsToSend.length > 0 ? myManifest.folders.filter((f) => !f.deletedAt) : [],
+        items: itemsToSend,
+        blobs,
+      };
+    };
+
+    const runTrustedFlow = async (
+      viaLabel: string,
+      exchange: {
+        getHello: () => Promise<{
+          sessionId: string;
+          deviceName?: string;
+          hostPubSpkiBase64: string;
+          sessionSaltBase64: string;
+        }>;
+        sendPair: (body: Record<string, unknown>) => Promise<{
+          ok?: boolean;
+          error?: string;
+          hostProofBase64?: string;
+          needItemIds?: string[];
+          effectiveClientSend?: boolean;
+          effectiveClientReceive?: boolean;
+        }>;
+        sendSync: (env: MvDropEncryptedEnvelope) => Promise<MvDropEncryptedEnvelope>;
+      }
+    ) => {
+      this.onEvent('mv-drop:transfer-state', { phase: 'handshaking', peerName: peer.deviceName });
+      const hello = await exchange.getHello();
+      const peerName = hello.deviceName || peer.deviceName;
+      const kp = generateEphemeralEcdhKeyPair();
+      const key = deriveDropSessionKey(
+        kp.privateKey,
+        hello.hostPubSpkiBase64,
+        peer.trustedKeyBase64,
+        hello.sessionSaltBase64
+      );
+      try {
+        const pairRes = await exchange.sendPair({
+          clientPubSpkiBase64: kp.publicKeySpkiBase64,
+          clientProofBase64: computePairProof(key, hello.sessionId, 'client'),
+          clientDeviceName: myName,
+          clientDirection: direction,
+          clientInventory: myInventory,
+          trustedPeerId: peer.peerId,
+        });
+        if (!pairRes.ok || !pairRes.hostProofBase64) {
+          throw new Error(pairRes.error || 'Trusted device rejected handshake');
+        }
+        if (!verifyPairProof(key, hello.sessionId, 'host', pairRes.hostProofBase64)) {
+          throw new Error('Peer device failed cryptographic verification!');
+        }
+
+        const allowSend = direction !== 'receive-only' && pairRes.effectiveClientSend !== false;
+        const allowReceive = direction !== 'send-only' && pairRes.effectiveClientReceive !== false;
+        this.onEvent('mv-drop:transfer-state', { phase: 'sending', peerName });
+        const outBundle = allowSend
+          ? await buildDiffBundle(pairRes.needItemIds)
+          : {
+              protocol: 'MV-DROP-1' as const,
+              senderDeviceName: myName,
+              sentAt: new Date().toISOString(),
+              folders: [],
+              items: [],
+              blobs: {},
+            };
+        const reqEnv = encryptDropBundle(key, hello.sessionId, outBundle, true);
+
+        this.onEvent('mv-drop:transfer-state', { phase: 'receiving', peerName });
+        const replyEnv = await exchange.sendSync(reqEnv);
+        const replyBundle = decryptDropBundle(key, replyEnv);
+        const receivedCount =
+          allowReceive && (replyBundle.items?.length || 0) > 0
+            ? await this.mergeBundleIntoVault(replyBundle)
+            : 0;
+        if (replyBundle.trustedGrant) {
+          await this.saveTrustedGrantFromHost(replyBundle.trustedGrant);
+        }
+        const safetyCode = computeSafetyCode(key, hello.sessionId);
+
+        this.lastSyncSummary = {
+          peerName,
+          safetyCode,
+          receivedItems: receivedCount,
+          sentItems: outBundle.items.length,
+          via: viaLabel,
+          syncedAt: new Date().toISOString(),
+        };
+        this.onEvent('mv-drop:transfer-state', {
+          phase: 'done',
+          peerName,
+          receivedItems: receivedCount,
+          sentItems: outBundle.items.length,
+        });
+        this.onEvent('mv-drop:synced', {
+          ...this.lastSyncSummary,
+          manifest: this.vaultManager.getManifest(),
+        });
+
+        return {
+          peerDeviceName: peerName,
+          connectedVia: viaLabel,
+          safetyCode,
+          sentItems: outBundle.items.length,
+          receivedItems: receivedCount,
+          manifest: this.vaultManager.getManifest(),
+        };
+      } finally {
+        key.fill(0);
+      }
+    };
+
+    // Layer 1: Race saved LAN IPs
+    const candidateIps = peer.lastIps || [];
+    const port = peer.port || MV_DROP_DEFAULT_PORT;
+    let reachableIp: string | null = null;
+    if (candidateIps.length > 0) {
+      try {
+        reachableIp = await Promise.any(
+          candidateIps.map(async (ip) => {
+            const ac = new AbortController();
+            const t = setTimeout(() => ac.abort(), 1300);
+            try {
+              const res = await fetch(`http://${ip}:${port}/mv-drop/ping`, { signal: ac.signal });
+              if (!res.ok) throw new Error('not ok');
+              return ip;
+            } finally {
+              clearTimeout(t);
+            }
+          })
+        );
+      } catch {
+        reachableIp = null;
+      }
+    }
+
+    if (reachableIp) {
+      const base = `http://${reachableIp}:${port}`;
+      return runTrustedFlow(`Trusted Wi-Fi (${reachableIp})`, {
+        getHello: async () => (await fetch(`${base}/mv-drop/hello`)).json(),
+        sendPair: async (body) =>
+          (
+            await fetch(`${base}/mv-drop/pair`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            })
+          ).json(),
+        sendSync: async (env) =>
+          (
+            await fetch(`${base}/mv-drop/sync`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(env),
+            })
+          ).json(),
+      });
+    }
+
+    // Layer 2: Deterministic Trusted Blind Relay channel
+    const base = this.normalizeRelayUrl(peer.relayUrl);
+    const ch = deriveTrustedRelayChannel(peer.trustedKeyBase64);
+    const reqId = crypto.randomBytes(8).toString('hex');
+    const ac = new AbortController();
+    await this.relayFetchText(`${base}/mv1-${ch}-knock`, 'POST', ac.signal, 18_000, { reqId });
+    return runTrustedFlow('Trusted Relay (E2EE)', {
+      getHello: async () =>
+        JSON.parse(
+          await this.relayFetchText(`${base}/mv1-${ch}-s1-hello-${reqId}`, 'GET', ac.signal, 25_000)
+        ),
+      sendPair: async (body) => {
+        await this.relayFetchText(`${base}/mv1-${ch}-s2-pair-${reqId}`, 'POST', ac.signal, 25_000, body);
+        return JSON.parse(
+          await this.relayFetchText(`${base}/mv1-${ch}-s3-ack-${reqId}`, 'GET', ac.signal, 25_000)
+        );
+      },
+      sendSync: async (env) => {
+        await this.relayFetchText(`${base}/mv1-${ch}-s4-req-${reqId}`, 'POST', ac.signal, 90_000, env);
+        return JSON.parse(
+          await this.relayFetchText(`${base}/mv1-${ch}-s5-res-${reqId}`, 'GET', ac.signal, 90_000)
+        );
+      },
+    });
   }
 
   public async stageItemsForPhonePull(

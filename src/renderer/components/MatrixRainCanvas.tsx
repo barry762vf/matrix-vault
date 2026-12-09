@@ -26,6 +26,7 @@ export const MatrixRainCanvas: React.FC<MatrixRainCanvasProps> = ({
     if (!ctx) return;
 
     let animId = 0;
+    let isPaused = document.hidden || !document.hasFocus();
     let width = (canvas.width = window.innerWidth);
     let height = (canvas.height = window.innerHeight);
 
@@ -41,16 +42,17 @@ export const MatrixRainCanvas: React.FC<MatrixRainCanvasProps> = ({
       drops = Array.from({ length: cols }, (_, i) => drops[i] ?? Math.random() * -50);
       colSpeeds = Array.from({ length: cols }, (_, i) => colSpeeds[i] ?? 0.6 + Math.random() * 0.9);
     };
-    window.addEventListener('resize', handleResize);
 
     const glyphs = GLYPH_SETS[theme.glyphSet] || GLYPH_SETS.katakana;
     let lastTime = 0;
     const frameIntervalMs = Math.max(30, 130 - speed * 10);
 
     const draw = (time: number) => {
+      if (isPaused) {
+        animId = 0;
+        return;
+      }
       animId = requestAnimationFrame(draw);
-      // Pause rendering when window is minimized/hidden to keep CPU/RAM ultra-light
-      if (document.hidden) return;
       if (time - lastTime < frameIntervalMs) return;
       lastTime = time;
 
@@ -78,13 +80,38 @@ export const MatrixRainCanvas: React.FC<MatrixRainCanvasProps> = ({
       }
     };
 
+    const syncRunningState = () => {
+      const shouldPause = document.hidden || !document.hasFocus();
+      if (shouldPause) {
+        isPaused = true;
+        if (animId) {
+          cancelAnimationFrame(animId);
+          animId = 0;
+        }
+      } else if (isPaused || !animId) {
+        isPaused = false;
+        lastTime = 0;
+        animId = requestAnimationFrame(draw);
+      }
+    };
+
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('blur', syncRunningState);
+    window.addEventListener('focus', syncRunningState);
+    document.addEventListener('visibilitychange', syncRunningState);
+
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, width, height);
-    animId = requestAnimationFrame(draw);
+    if (!isPaused) {
+      animId = requestAnimationFrame(draw);
+    }
 
     return () => {
-      cancelAnimationFrame(animId);
+      if (animId) cancelAnimationFrame(animId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('blur', syncRunningState);
+      window.removeEventListener('focus', syncRunningState);
+      document.removeEventListener('visibilitychange', syncRunningState);
     };
   }, [theme.rainColor, theme.rainHead, theme.glyphSet, speed, density, intensity]);
 

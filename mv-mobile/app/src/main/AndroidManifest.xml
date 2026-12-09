@@ -36,6 +36,16 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".autofill.MvAutofillService"
+            android:label="MV Vault Autofill"
+            android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

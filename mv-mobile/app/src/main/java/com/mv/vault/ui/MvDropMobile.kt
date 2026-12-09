@@ -31,6 +31,7 @@ import com.mv.vault.sync.MobileDropSession
 import com.mv.vault.sync.MvDropEngine
 import com.mv.vault.sync.PendingMobileDrop
 import com.mv.vault.sync.TransferProgressState
+import com.mv.vault.sync.TrustedPeer
 import kotlinx.coroutines.launch
 
 /**
@@ -164,6 +165,9 @@ fun MvDropWorkspaceMobile(
     syncDirection: String,
     askBeforeReceiving: Boolean,
     hasBluetoothPermission: Boolean,
+    trustedPeers: List<TrustedPeer>,
+    onSyncTrustedPeer: (TrustedPeer) -> Unit,
+    onForgetTrustedPeer: (TrustedPeer) -> Unit,
     onChangeSyncDirection: (String) -> Unit,
     onToggleAskBeforeReceiving: (Boolean) -> Unit,
     onRequestBluetoothPermission: () -> Unit,
@@ -238,6 +242,59 @@ fun MvDropWorkspaceMobile(
                         Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Show My QR", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // Trusted Devices — 1-Tap Re-Sync Without Re-Scanning QR!
+        if (trustedPeers.isNotEmpty()) {
+            item {
+                Surface(
+                    color = palette.panel.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                            Text("Trusted Devices", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("1-tap re-sync", color = palette.muted, fontSize = 11.5.sp)
+                        }
+                        trustedPeers.forEach { peer ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { onSyncTrustedPeer(peer) },
+                                    enabled = !syncingNow,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.primary.copy(alpha = 0.16f),
+                                        contentColor = palette.primaryBright
+                                    ),
+                                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(Icons.Default.Laptop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Sync ${peer.deviceName}", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(
+                                    onClick = { onForgetTrustedPeer(peer) },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Forget", tint = palette.muted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }

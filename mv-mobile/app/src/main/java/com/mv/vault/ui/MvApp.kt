@@ -1,7 +1,14 @@
 package com.mv.vault.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -43,14 +50,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.mv.vault.R
+import com.mv.vault.autofill.MvAutofillVaultCache
 import com.mv.vault.crypto.BiometricCapability
 import com.mv.vault.crypto.MvVaultCrypto
 import com.mv.vault.data.*
 import com.mv.vault.sync.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
+
+/** Zero-knowledge in-memory thumbnail cache (wiped immediately on vault lock). */
+object MobileThumbCache {
+    private val cache = LruCache<String, ImageBitmap>(48)
+    fun get(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
+    fun put(key: String, bmp: ImageBitmap) {
+        synchronized(cache) { cache.put(key, bmp) }
+    }
+    fun clear() {
+        synchronized(cache) { cache.evictAll() }
+    }
+}
 
 enum class MvTab(val label: String) {
     OVERVIEW("Vault"),
@@ -110,9 +132,15 @@ fun MvMobileApp(
     var viewerItem by remember { mutableStateOf<MvItem?>(null) }
     var showCreateStudio by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
+    var showTrashModal by remember { mutableStateOf(false) }
+    var showPatchNotesModal by remember { mutableStateOf(false) }
+    var patchNotesAutoOpened by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var qrNeedsCode by remember { mutableStateOf<ParsedQrDrop?>(null) }
     var pendingMvDropFileJson by remember { mutableStateOf<String?>(null) }
+
+    val appContext = LocalContext.current
+    var trustedPeers by remember { mutableStateOf(TrustedPeerStore.list(appContext)) }
 
     // MV Drop reactive state
     var dropSession by remember { mutableStateOf<MobileDropSession?>(null) }
@@ -153,6 +181,20 @@ fun MvMobileApp(
     fun persist(next: MvManifest) {
         manifest = next
         repo.saveManifest(next)
+        MvAutofillVaultCache.updateFromManifest(next)
+    }
+
+    // Sync Autofill RAM cache + auto-show Android Patch Notes once after installing an update
+    LaunchedEffect(manifest != null) {
+        MvAutofillVaultCache.updateFromManifest(manifest)
+        if (manifest != null) {
+            val prefs = appContext.getSharedPreferences("mv_ui_prefs", Context.MODE_PRIVATE)
+            val seen = prefs.getString("last_seen_patch_notes_android", null)
+            if (seen != GitHubUpdater.CURRENT_VERSION) {
+                patchNotesAutoOpened = true
+                showPatchNotesModal = true
+            }
+        }
     }
 
     fun lockVaultImmediate(reason: String? = null) {
@@ -161,8 +203,12 @@ fun MvMobileApp(
         showQrScanner = false
         viewerItem = null
         showSettingsModal = false
+        showTrashModal = false
+        showPatchNotesModal = false
         showCreateStudio = false
         unlockedFolderIds = emptySet()
+        MobileThumbCache.clear()
+        MvAutofillVaultCache.clear()
         onClearClipboardNow()
         repo.lock()
         manifest = null
@@ -260,6 +306,9 @@ fun MvMobileApp(
                     direction = syncDirection,
                     onProgress = { st -> transferProgress = st }
                 )
+                res.receivedDrop.trustedGrant?.let { grant ->
+                    trustedPeers = TrustedPeerStore.upsert(appContext, grant)
+                }
                 if (askBeforeReceiving && res.receivedDrop.items.isNotEmpty()) {
                     pendingDrop = res.receivedDrop
                     lastSyncBanner = "Received ${res.receivedDrop.items.size} item(s) from ${res.peerDeviceName} — tap Accept below · ↑ ${res.sentCount} sent"
@@ -282,6 +331,44 @@ fun MvMobileApp(
         }
     }
 
+    fun executeTrustedPeerSync(peer: TrustedPeer) {
+        val cur = manifest ?: return
+        scope.launch {
+            syncingNow = true
+            transferProgress = TransferProgressState("connecting", peerName = peer.deviceName, detail = "1-Tap syncing with ${peer.deviceName}...")
+            lastSyncBanner = "1-Tap re-syncing with ${peer.deviceName}..."
+            try {
+                val res = dropEngine.autoSyncWithTrustedPeer(
+                    peer = peer,
+                    manifest = cur,
+                    direction = syncDirection,
+                    onProgress = { st -> transferProgress = st }
+                )
+                res.receivedDrop.trustedGrant?.let { grant ->
+                    trustedPeers = TrustedPeerStore.upsert(appContext, grant)
+                }
+                if (askBeforeReceiving && res.receivedDrop.items.isNotEmpty()) {
+                    pendingDrop = res.receivedDrop
+                    lastSyncBanner = "Received ${res.receivedDrop.items.size} item(s) from ${res.peerDeviceName} — tap Accept below"
+                    showToast("Approve incoming items from ${res.peerDeviceName}")
+                } else {
+                    val latestManifest = manifest ?: cur
+                    val (merged, added) = mergeIncomingDrop(latestManifest, res.receivedDrop)
+                    persist(merged)
+                    transferProgress = TransferProgressState("done", peerName = res.peerDeviceName, sentCount = res.sentCount, receivedCount = added, detail = "1-Tap Sync (${res.connectedVia}) · Safety ${res.safetyCode}")
+                    lastSyncBanner = "1-Tap synced with ${res.peerDeviceName} · ↑ ${res.sentCount} · ↓ $added"
+                    showToast("1-Tap synced with ${res.peerDeviceName} (↑${res.sentCount} ↓$added)")
+                }
+            } catch (e: Exception) {
+                transferProgress = TransferProgressState("error", detail = e.message ?: "Trusted sync failed")
+                lastSyncBanner = "Trusted sync failed: ${e.message}"
+                showToast(e.message ?: "Trusted sync failed — make sure Sync is open on PC")
+            } finally {
+                syncingNow = false
+            }
+        }
+    }
+
     fun executeBluetoothAutoSync(device: android.bluetooth.BluetoothDevice, pairingCode: String) {
         val cur = manifest ?: return
         scope.launch {
@@ -295,6 +382,9 @@ fun MvMobileApp(
                     direction = syncDirection,
                     onProgress = { st -> transferProgress = st }
                 )
+                res.receivedDrop.trustedGrant?.let { grant ->
+                    trustedPeers = TrustedPeerStore.upsert(appContext, grant)
+                }
                 if (askBeforeReceiving && res.receivedDrop.items.isNotEmpty()) {
                     pendingDrop = res.receivedDrop
                     showToast("Approve incoming items from ${res.peerDeviceName}")
@@ -456,6 +546,20 @@ fun MvMobileApp(
                                                 )
                                             }
                                         }
+                                        val trashedCount = currentManifest.items.count { it.deletedAt != null }
+                                        if (trashedCount > 0) {
+                                            IconButton(onClick = { showTrashModal = true }) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(containerColor = palette.amber, contentColor = Color(0xFF04120A)) {
+                                                            Text(trashedCount.toString(), fontSize = 9.sp)
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Trash", tint = palette.amber)
+                                                }
+                                            }
+                                        }
                                         IconButton(onClick = {
                                             if (hasCameraPermission) showQrScanner = true
                                             else onRequestCameraPermission()
@@ -578,7 +682,7 @@ fun MvMobileApp(
                                         onRequestDeleteItem = { it -> confirmDeleteItem = it }
                                     )
                                     MvTab.PASSWORDS -> PasswordsWorkspaceMobile(
-                                        items = currentManifest.items.filter { it.kind == "password" && it.password != null },
+                                        items = currentManifest.items.filter { it.deletedAt == null && it.kind == "password" && it.password != null },
                                         folders = currentManifest.folders,
                                         palette = palette,
                                         onCopy = { v, lbl ->
@@ -601,12 +705,15 @@ fun MvMobileApp(
                                             showToast("Updated \"${updated.title}\"")
                                         },
                                         onDeleteItem = { id ->
-                                            persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
-                                            showToast("Password deleted")
+                                            val now = Instant.now().toString()
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == id) it.copy(deletedAt = now, updatedAt = now) else it
+                                            }))
+                                            showToast("Moved password to Trash")
                                         }
                                     )
                                     MvTab.PEOPLE -> PeopleWorkspaceMobile(
-                                        items = currentManifest.items.filter { it.kind == "person" && it.person != null },
+                                        items = currentManifest.items.filter { it.deletedAt == null && it.kind == "person" && it.person != null },
                                         folders = currentManifest.folders,
                                         palette = palette,
                                         onCopy = { v, lbl ->
@@ -624,12 +731,15 @@ fun MvMobileApp(
                                             showToast("Updated \"${updated.title}\"")
                                         },
                                         onDeleteItem = { id ->
-                                            persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
-                                            showToast("Contact deleted")
+                                            val now = Instant.now().toString()
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == id) it.copy(deletedAt = now, updatedAt = now) else it
+                                            }))
+                                            showToast("Moved contact to Trash")
                                         }
                                     )
                                     MvTab.NOTES -> NotesWorkspaceMobile(
-                                        items = currentManifest.items.filter { it.kind == "note" && it.note != null },
+                                        items = currentManifest.items.filter { it.deletedAt == null && it.kind == "note" && it.note != null },
                                         palette = palette,
                                         onCreateNote = { newNote ->
                                             persist(currentManifest.copy(items = listOf(newNote) + currentManifest.items))
@@ -640,8 +750,11 @@ fun MvMobileApp(
                                             }))
                                         },
                                         onDeleteItem = { id ->
-                                            persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == id }))
-                                            showToast("Note deleted")
+                                            val now = Instant.now().toString()
+                                            persist(currentManifest.copy(items = currentManifest.items.map {
+                                                if (it.id == id) it.copy(deletedAt = now, updatedAt = now) else it
+                                            }))
+                                            showToast("Moved note to Trash")
                                         },
                                         onDuplicateItem = { src ->
                                             val now = Instant.now().toString()
@@ -661,7 +774,7 @@ fun MvMobileApp(
                                     )
                                     MvTab.INTEL -> MobileIntelMapTab(
                                         folders = currentManifest.folders,
-                                        items = currentManifest.items,
+                                        items = currentManifest.items.filter { it.deletedAt == null },
                                         palette = palette,
                                         onOpenItem = { it ->
                                             if (it.kind == "file") viewerItem = it
@@ -683,6 +796,12 @@ fun MvMobileApp(
                                         syncDirection = syncDirection,
                                         askBeforeReceiving = askBeforeReceiving,
                                         hasBluetoothPermission = hasBluetoothPermission,
+                                        trustedPeers = trustedPeers,
+                                        onSyncTrustedPeer = { peer -> executeTrustedPeerSync(peer) },
+                                        onForgetTrustedPeer = { peer ->
+                                            trustedPeers = TrustedPeerStore.remove(appContext, peer.peerId)
+                                            showToast("Removed ${peer.deviceName} from Trusted Devices")
+                                        },
                                         onChangeSyncDirection = { dir ->
                                             syncDirection = dir
                                             dropEngine.updateHostOptions(dir, askBeforeReceiving)
@@ -1159,25 +1278,128 @@ fun MvMobileApp(
                 )
             }
 
-            // Confirm Delete Item Dialog (Prevents accidental 1-tap deletion!)
+            // Confirm Move Item to Encrypted Trash
             val delItem = confirmDeleteItem
             if (delItem != null && currentManifest != null) {
                 AlertDialog(
                     onDismissRequest = { confirmDeleteItem = null },
                     containerColor = palette.panel,
-                    title = { Text("Delete Item?", color = Color.White, fontWeight = FontWeight.Bold) },
-                    text = { Text("Permanently remove \"${delItem.title}\" from your encrypted vault?", color = palette.muted, fontSize = 14.sp) },
+                    title = { Text("Move to Trash?", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = { Text("Move \"${delItem.title}\" to Encrypted Trash? You can restore it anytime from the Trash icon.", color = palette.muted, fontSize = 14.sp) },
                     confirmButton = {
                         Button(
                             onClick = {
-                                persist(currentManifest.copy(items = currentManifest.items.filterNot { it.id == delItem.id }))
+                                val now = Instant.now().toString()
+                                persist(currentManifest.copy(items = currentManifest.items.map {
+                                    if (it.id == delItem.id) it.copy(deletedAt = now, updatedAt = now) else it
+                                }))
                                 confirmDeleteItem = null
-                                showToast("Deleted \"${delItem.title}\"")
+                                showToast("Moved \"${delItem.title}\" to Trash")
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White)
-                        ) { Text("Delete", fontWeight = FontWeight.Bold) }
+                        ) { Text("Move to Trash", fontWeight = FontWeight.Bold) }
                     },
                     dismissButton = { TextButton(onClick = { confirmDeleteItem = null }) { Text("Cancel", color = palette.muted) } }
+                )
+            }
+
+            // Encrypted Trash & 1-Tap Restore Dialog
+            if (showTrashModal && currentManifest != null) {
+                val trashedItems = currentManifest.items.filter { it.deletedAt != null }
+                AlertDialog(
+                    onDismissRequest = { showTrashModal = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                    modifier = Modifier.fillMaxWidth(0.92f).heightIn(max = 560.dp),
+                    containerColor = palette.panel,
+                    title = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Encrypted Trash (${trashedItems.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            if (trashedItems.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    persist(currentManifest.copy(items = currentManifest.items.filter { it.deletedAt == null }))
+                                    showTrashModal = false
+                                    showToast("Trash emptied permanently")
+                                }) {
+                                    Text("Empty All", color = palette.danger, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    },
+                    text = {
+                        if (trashedItems.isEmpty()) {
+                            Text("Trash is empty.", color = palette.muted, fontSize = 13.5.sp)
+                        } else {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                trashedItems.forEach { it ->
+                                    Surface(
+                                        color = palette.elevated,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(it.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(it.kind.uppercase(), color = palette.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(
+                                                    onClick = {
+                                                        persist(currentManifest.copy(items = currentManifest.items.map { cur ->
+                                                            if (cur.id == it.id) cur.copy(deletedAt = null, updatedAt = Instant.now().toString()) else cur
+                                                        }))
+                                                        showToast("Restored \"${it.title}\"")
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                                ) {
+                                                    Text("Restore", color = palette.primaryBright, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        persist(currentManifest.copy(items = currentManifest.items.filterNot { cur -> cur.id == it.id }))
+                                                        showToast("Deleted forever")
+                                                    },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(Icons.Default.DeleteForever, contentDescription = "Delete Forever", tint = palette.danger, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showTrashModal = false }) { Text("Close", color = palette.muted) }
+                    }
+                )
+            }
+
+            // Android-Specific Visual Patch Notes (Auto-shown once after installing an update!)
+            if (showPatchNotesModal && currentManifest != null) {
+                PatchNotesModalMobile(
+                    palette = palette,
+                    autoOpened = patchNotesAutoOpened,
+                    onDismiss = {
+                        appContext.getSharedPreferences("mv_ui_prefs", Context.MODE_PRIVATE)
+                            .edit()
+                            .putString("last_seen_patch_notes_android", GitHubUpdater.CURRENT_VERSION)
+                            .apply()
+                        showPatchNotesModal = false
+                        patchNotesAutoOpened = false
+                    }
                 )
             }
 
@@ -1205,6 +1427,15 @@ fun MvMobileApp(
                     onToast = { showToast(it) },
                     onOpenUrl = onOpenUrl,
                     onInstallApkFile = onInstallApkFile,
+                    onOpenPatchNotes = {
+                        showSettingsModal = false
+                        patchNotesAutoOpened = false
+                        showPatchNotesModal = true
+                    },
+                    onOpenTrash = {
+                        showSettingsModal = false
+                        showTrashModal = true
+                    },
                     onDismiss = { showSettingsModal = false }
                 )
             }
@@ -1436,9 +1667,10 @@ private fun OverviewWorkspaceMobile(
     onRequestDeleteItem: (MvItem) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
-    val filteredItems = remember(manifest.items, activeFolderId, starredOnly, search) {
+    val activeItems = remember(manifest.items) { manifest.items.filter { it.deletedAt == null } }
+    val filteredItems = remember(activeItems, activeFolderId, starredOnly, search) {
         val q = search.trim().lowercase()
-        manifest.items.filter { it ->
+        activeItems.filter { it ->
             if (activeFolderId != null && it.folderId != activeFolderId) return@filter false
             if (starredOnly && !it.favorite) return@filter false
             if (q.isEmpty()) return@filter true
@@ -1505,9 +1737,9 @@ private fun OverviewWorkspaceMobile(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val fileCount = manifest.items.count { it.kind == "file" }
-                        val pwdCount = manifest.items.count { it.kind == "password" }
-                        val noteCount = manifest.items.count { it.kind == "note" }
+                        val fileCount = activeItems.count { it.kind == "file" }
+                        val pwdCount = activeItems.count { it.kind == "password" }
+                        val noteCount = activeItems.count { it.kind == "note" }
                         Text(
                             "$fileCount files · $pwdCount logins · $noteCount notes",
                             color = palette.muted,
@@ -1571,7 +1803,7 @@ private fun OverviewWorkspaceMobile(
                 items(manifest.folders, key = { it.id }) { f ->
                     val isSel = activeFolderId == f.id
                     val isSealed = !f.pinHash.isNullOrBlank() && f.id !in unlockedFolderIds
-                    val itemCount = manifest.items.count { it.folderId == f.id }
+                    val itemCount = activeItems.count { it.folderId == f.id }
                     Surface(
                         color = if (isSel) palette.primary.copy(alpha = 0.2f) else palette.elevated,
                         shape = RoundedCornerShape(12.dp),
@@ -1677,14 +1909,33 @@ private fun UniformVaultCard(
     var menuOpen by remember { mutableStateOf(false) }
     val filePayload = item.file
     val isPhoto = item.kind == "file" && filePayload?.mimeType?.startsWith("image/") == true
-    val thumb = remember(item.id, isPhoto) {
-        if (!isPhoto) null
-        else filePayload?.let { fp ->
+    val cacheKey = if (isPhoto && filePayload != null) "${item.id}:${filePayload.blobId}" else null
+    var thumb by remember(cacheKey) { mutableStateOf(cacheKey?.let { MobileThumbCache.get(it) }) }
+
+    LaunchedEffect(cacheKey) {
+        if (cacheKey == null || thumb != null || filePayload == null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
             try {
-                val raw = repo.readBlob(fp.blobId)
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                BitmapFactory.decodeByteArray(raw, 0, raw.size, opts).also { raw.fill(0) }
-            } catch (_: Exception) { null }
+                val raw = repo.readBlob(filePayload.blobId)
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 360 || bounds.outHeight / sample > 360) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)?.asImageBitmap()
+                } finally {
+                    raw.fill(0)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (loaded != null) {
+            MobileThumbCache.put(cacheKey, loaded)
+            thumb = loaded
         }
     }
 
@@ -1713,7 +1964,7 @@ private fun UniformVaultCard(
             ) {
                 if (thumb != null) {
                     Image(
-                        bitmap = thumb.asImageBitmap(),
+                        bitmap = thumb!!,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1920,6 +2171,8 @@ private fun SettingsAndUpdaterDialog(
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onInstallApkFile: (java.io.File) -> Unit,
+    onOpenPatchNotes: () -> Unit,
+    onOpenTrash: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2025,6 +2278,55 @@ private fun SettingsAndUpdaterDialog(
                 }
 
                 HorizontalDivider(color = palette.border)
+
+                // What's New (Android Visual Patch Notes) + System Autofill + Trash
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onOpenPatchNotes,
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("What's New", color = palette.primaryBright, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    val trashedCount = manifest.items.count { it.deletedAt != null }
+                    OutlinedButton(
+                        onClick = onOpenTrash,
+                        border = BorderStroke(1.dp, palette.border),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = palette.amber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (trashedCount > 0) "Trash ($trashedCount)" else "Trash", color = Color.White, fontSize = 13.sp, maxLines = 1)
+                    }
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                onToast("Open Android Settings > Passwords & Autofill > select MV Vault")
+                            }
+                        },
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Enable Android System Autofill", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
 
                 // Cryptographic Vault Integrity Audit
                 OutlinedButton(

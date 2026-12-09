@@ -165,6 +165,7 @@ data class MvItem(
     val notes: String = "",
     val createdAt: String,
     val updatedAt: String,
+    val deletedAt: String? = null,
     val file: MvFilePayload? = null,
     val password: MvPasswordPayload? = null,
     val person: MvPersonPayload? = null,
@@ -180,6 +181,7 @@ data class MvItem(
         if (notes.isNotBlank()) put("notes", notes)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
+        if (!deletedAt.isNullOrBlank()) put("deletedAt", deletedAt) else put("deletedAt", JSONObject.NULL)
         if (file != null) put("file", file.toJson())
         if (password != null) put("password", password.toJson())
         if (person != null) put("person", person.toJson())
@@ -202,6 +204,7 @@ data class MvItem(
                 notes = o.optString("notes"),
                 createdAt = o.optString("createdAt"),
                 updatedAt = o.optString("updatedAt"),
+                deletedAt = if (o.isNull("deletedAt")) null else o.optString("deletedAt").ifEmpty { null },
                 file = o.optJSONObject("file")?.let { MvFilePayload.fromJson(it) },
                 password = o.optJSONObject("password")?.let { MvPasswordPayload.fromJson(it) },
                 person = o.optJSONObject("person")?.let { MvPersonPayload.fromJson(it) },

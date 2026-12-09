@@ -30,6 +30,17 @@ export interface MvElectronApi {
     vaultDir: string;
     password: string;
   }): Promise<UnlockResult & { streamToken: string }>;
+  quickUnlockStatus(vaultPath: string): Promise<{ available: boolean; enabled: boolean; attemptsLeft: number }>;
+  enableQuickUnlock(args: {
+    vaultPath: string;
+    masterPassword: string;
+    pin: string;
+  }): Promise<{ ok: boolean }>;
+  disableQuickUnlock(vaultPath: string): Promise<{ ok: boolean }>;
+  unlockVaultWithPin(args: {
+    vaultDir: string;
+    pin: string;
+  }): Promise<UnlockResult & { streamToken: string }>;
   lockVault(): Promise<void>;
   removeKnownVault(vaultPath: string): Promise<void>;
   saveManifest(manifest: VaultManifest): Promise<VaultManifest>;
@@ -76,6 +87,7 @@ export interface MvElectronApi {
   getPathForFile(file: File): string;
   onVaultLocked(callback: (reason: string) => void): () => void;
   onClipboardCleared(callback: () => void): () => void;
+  onQuickSearch(callback: () => void): () => void;
   mvDropStartSession(options?: {
     includeCodeInQr?: boolean;
     autoApproveSync?: boolean;
@@ -105,6 +117,18 @@ export interface MvElectronApi {
     receivedItems: number;
     manifest: VaultManifest;
   }>;
+  mvDropSyncTrustedPeer(args: {
+    peerId: string;
+    direction?: MvDropSyncDirection;
+  }): Promise<{
+    peerDeviceName: string;
+    connectedVia: string;
+    safetyCode: string;
+    sentItems: number;
+    receivedItems: number;
+    manifest: VaultManifest;
+  }>;
+  mvDropForgetTrustedPeer(peerId: string): Promise<VaultManifest>;
   mvDropEnsureFirewall(): Promise<{ ok: boolean; message: string }>;
   mvDropStartUsbBridge(): Promise<{ ok: boolean; message: string }>;
   mvDropExportFile(args: {

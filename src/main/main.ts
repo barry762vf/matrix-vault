@@ -16,6 +16,7 @@ import {
   Tray,
 } from 'electron';
 import { VaultManager } from './vault/vaultManager';
+import { WindowsQuickUnlockStore } from './vault/windowsQuickUnlock';
 import { MvDropServer } from './sync/mvDropServer';
 import {
   compareSemver,
@@ -47,6 +48,7 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let vaultManager: VaultManager;
+let quickUnlockStore: WindowsQuickUnlockStore;
 let mvDropServer: MvDropServer;
 let activeStreamToken: string | null = null;
 let clipboardTimer: NodeJS.Timeout | null = null;
@@ -351,6 +353,40 @@ function registerIpcHandlers(): void {
     return { ...result, streamToken: activeStreamToken };
   });
 
+  ipcMain.handle('mv:quickUnlockStatus', (_evt, vaultPath: string) => {
+    return quickUnlockStore.getStatus(vaultPath);
+  });
+
+  ipcMain.handle(
+    'mv:enableQuickUnlock',
+    async (_evt, args: { vaultPath: string; masterPassword: string; pin: string }) => {
+      if (!vaultManager.isUnlocked()) {
+        throw new Error('Unlock your vault first before enabling Quick-Unlock PIN.');
+      }
+      const valid = await vaultManager.verifyCurrentPassword(args.masterPassword);
+      if (!valid) {
+        throw new Error('Current Master Password is incorrect.');
+      }
+      quickUnlockStore.enable(args.vaultPath, args.masterPassword, args.pin);
+      return { ok: true };
+    }
+  );
+
+  ipcMain.handle('mv:disableQuickUnlock', (_evt, vaultPath: string) => {
+    quickUnlockStore.disable(vaultPath);
+    return { ok: true };
+  });
+
+  ipcMain.handle(
+    'mv:unlockVaultWithPin',
+    async (_evt, args: { vaultDir: string; pin: string }) => {
+      const decryptedMaster = quickUnlockStore.verifyAndDecrypt(args.vaultDir, args.pin);
+      const result = await vaultManager.unlockVault(args.vaultDir, decryptedMaster);
+      activeStreamToken = crypto.randomBytes(24).toString('hex');
+      return { ...result, streamToken: activeStreamToken };
+    }
+  );
+
   ipcMain.handle('mv:lockVault', () => {
     lockSession('manual');
   });
@@ -486,8 +522,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'mv:changePassword',
-    (_evt, args: { currentPassword: string; newPassword: string }) =>
-      vaultManager.changeCurrentPassword(args.currentPassword, args.newPassword)
+    async (_evt, args: { currentPassword: string; newPassword: string }) => {
+      await vaultManager.changeCurrentPassword(args.currentPassword, args.newPassword);
+      const vp = vaultManager.getVaultPath();
+      if (vp) quickUnlockStore.disable(vp);
+    }
   );
 
   ipcMain.handle(
@@ -596,6 +635,19 @@ function registerIpcHandlers(): void {
         direction?: 'both' | 'send-only' | 'receive-only';
       }
     ) => mvDropServer.syncWithPeer(args)
+  );
+  ipcMain.handle(
+    'mv:dropSyncTrustedPeer',
+    (
+      _evt,
+      args: {
+        peerId: string;
+        direction?: 'both' | 'send-only' | 'receive-only';
+      }
+    ) => mvDropServer.syncWithTrustedPeer(args)
+  );
+  ipcMain.handle('mv:dropForgetTrustedPeer', (_evt, peerId: string) =>
+    mvDropServer.forgetTrustedPeer(peerId)
   );
   ipcMain.handle('mv:dropEnsureFirewall', () => mvDropServer.ensureWindowsFirewallRule());
   ipcMain.handle('mv:dropStartUsbBridge', () => mvDropServer.startUsbCableBridge());
@@ -793,6 +845,7 @@ function registerIpcHandlers(): void {
 app.whenReady().then(() => {
   const indexFile = path.join(app.getPath('userData'), 'mv-vaults-index.json');
   vaultManager = new VaultManager(indexFile);
+  quickUnlockStore = new WindowsQuickUnlockStore(app.getPath('userData'));
   mvDropServer = new MvDropServer(vaultManager, (event, payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('mv:drop-event', event, payload);
@@ -808,6 +861,15 @@ app.whenReady().then(() => {
   });
   globalShortcut.register('CommandOrControl+Shift+H', () => {
     stealthHideAndLock();
+  });
+  globalShortcut.register('CommandOrControl+Shift+Space', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    }
+    if (mainWindow?.isMinimized()) mainWindow.restore();
+    mainWindow?.show();
+    mainWindow?.focus();
+    mainWindow?.webContents.send('mv:open-quick-search');
   });
 
   // Auto-Lock on Windows Sleep / Screen Lock (Win+L)

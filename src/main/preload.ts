@@ -10,6 +10,10 @@ const api: MvElectronApi = {
   pickBackupFile: () => ipcRenderer.invoke('mv:pickBackupFile'),
   createVault: (args) => ipcRenderer.invoke('mv:createVault', args),
   unlockVault: (args) => ipcRenderer.invoke('mv:unlockVault', args),
+  quickUnlockStatus: (vaultPath) => ipcRenderer.invoke('mv:quickUnlockStatus', vaultPath),
+  enableQuickUnlock: (args) => ipcRenderer.invoke('mv:enableQuickUnlock', args),
+  disableQuickUnlock: (vaultPath) => ipcRenderer.invoke('mv:disableQuickUnlock', vaultPath),
+  unlockVaultWithPin: (args) => ipcRenderer.invoke('mv:unlockVaultWithPin', args),
   lockVault: () => ipcRenderer.invoke('mv:lockVault'),
   removeKnownVault: (vaultPath) => ipcRenderer.invoke('mv:removeKnownVault', vaultPath),
   saveManifest: (manifest) => ipcRenderer.invoke('mv:saveManifest', manifest),
@@ -60,9 +64,16 @@ const api: MvElectronApi = {
     ipcRenderer.on('mv:clipboard-cleared', listener);
     return () => ipcRenderer.removeListener('mv:clipboard-cleared', listener);
   },
+  onQuickSearch: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('mv:open-quick-search', listener);
+    return () => ipcRenderer.removeListener('mv:open-quick-search', listener);
+  },
   mvDropStartSession: (options) => ipcRenderer.invoke('mv:dropStartSession', options),
   mvDropSetOptions: (options) => ipcRenderer.invoke('mv:dropSetOptions', options),
   mvDropSyncWithPeer: (args) => ipcRenderer.invoke('mv:dropSyncWithPeer', args),
+  mvDropSyncTrustedPeer: (args) => ipcRenderer.invoke('mv:dropSyncTrustedPeer', args),
+  mvDropForgetTrustedPeer: (peerId) => ipcRenderer.invoke('mv:dropForgetTrustedPeer', peerId),
   mvDropEnsureFirewall: () => ipcRenderer.invoke('mv:dropEnsureFirewall'),
   mvDropStartUsbBridge: () => ipcRenderer.invoke('mv:dropStartUsbBridge'),
   mvDropExportFile: (args) => ipcRenderer.invoke('mv:dropExportFile', args),

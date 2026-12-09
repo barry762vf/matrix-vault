@@ -114,6 +114,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newPwd2, setNewPwd2] = useState('');
   const [verifyMaster, setVerifyMaster] = useState('');
   const [newDuress, setNewDuress] = useState('');
+  const [quickPinState, setQuickPinState] = useState<{
+    available: boolean;
+    enabled: boolean;
+  }>({ available: false, enabled: false });
+  const [quickPinMaster, setQuickPinMaster] = useState('');
+  const [quickPinValue, setQuickPinValue] = useState('');
+  const [quickPinOpen, setQuickPinOpen] = useState(false);
 
   const [draft, setDraft] = useState<ThemeConfig>({
     id: `custom-${Date.now()}`,
@@ -139,7 +146,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     window.mvApi.getMemoryTelemetry().then(setMemStats).catch(() => {});
-  }, []);
+    if (vaultPath) {
+      window.mvApi
+        .quickUnlockStatus(vaultPath)
+        .then((s) => setQuickPinState({ available: s.available, enabled: s.enabled }))
+        .catch(() => {});
+    }
+  }, [vaultPath]);
 
   const allThemes = [...BUILTIN_THEMES, ...customThemes];
   const existingItemIds = new Set(items.filter((i) => !i.deletedAt).map((i) => i.id));
@@ -554,6 +567,103 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
 
+                <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-sm font-medium text-white flex items-center gap-2">
+                        Windows Quick-Unlock PIN
+                        {quickPinState.enabled && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[color-mix(in_srgb,var(--mv-primary)_14%,transparent)] text-[var(--mv-primary-bright)]">
+                            ACTIVE
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[var(--mv-text-muted)] mt-0.5">
+                        Unlock this vault in 0.2s with a 4–8 digit PIN sealed to your Windows account (DPAPI). Auto-wipes after 5 wrong tries.
+                      </div>
+                    </div>
+                    {quickPinState.available &&
+                      (quickPinState.enabled ? (
+                        <button
+                          type="button"
+                          className="mv-btn shrink-0"
+                          onClick={async () => {
+                            await window.mvApi.disableQuickUnlock(vaultPath);
+                            setQuickPinState((s) => ({ ...s, enabled: false }));
+                            setQuickPinOpen(false);
+                            setNotice({ type: 'ok', text: 'Quick-Unlock PIN removed.' });
+                          }}
+                        >
+                          Disable PIN
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="mv-btn mv-btn-primary shrink-0"
+                          onClick={() => setQuickPinOpen((v) => !v)}
+                        >
+                          {quickPinOpen ? 'Cancel' : 'Set Quick PIN'}
+                        </button>
+                      ))}
+                  </div>
+                  {quickPinOpen && !quickPinState.enabled && (
+                    <form
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[var(--mv-border)]"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setNotice(null);
+                        try {
+                          await window.mvApi.enableQuickUnlock({
+                            vaultPath,
+                            masterPassword: quickPinMaster,
+                            pin: quickPinValue,
+                          });
+                          setQuickPinState((s) => ({ ...s, enabled: true }));
+                          setQuickPinMaster('');
+                          setQuickPinValue('');
+                          setQuickPinOpen(false);
+                          retroSfx.success();
+                          setNotice({ type: 'ok', text: 'Windows Quick-Unlock PIN enabled.' });
+                        } catch (err) {
+                          retroSfx.error();
+                          setNotice({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Could not set Quick PIN',
+                          });
+                        }
+                      }}
+                    >
+                      <input
+                        type="password"
+                        className="mv-input text-xs"
+                        placeholder="Master password"
+                        value={quickPinMaster}
+                        onChange={(e) => setQuickPinMaster(e.target.value)}
+                        required
+                      />
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={8}
+                        className="mv-input text-xs font-mono tracking-widest"
+                        placeholder="4–8 digit PIN"
+                        value={quickPinValue}
+                        onChange={(e) =>
+                          setQuickPinValue(e.target.value.replace(/\D/g, '').slice(0, 8))
+                        }
+                        required
+                      />
+                      <button
+                        type="submit"
+                        disabled={!quickPinMaster || quickPinValue.length < 4}
+                        className="mv-btn mv-btn-primary text-xs"
+                      >
+                        Save PIN
+                      </button>
+                    </form>
+                  )}
+                </div>
+
                 <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 flex items-center justify-between gap-4">
                   <div>
                     <div className="text-sm font-medium text-white">Stealth System Tray</div>
@@ -931,6 +1041,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'shortcuts' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
+                  ['Ctrl + Shift + Space', 'Global Quick-Copy Spotlight (Anywhere)'],
                   ['Ctrl + K', 'Quick Search & Commands'],
                   ['Ctrl + Shift + L', 'Instant Panic Lock'],
                   ['Ctrl + Shift + H', 'Hide to System Tray'],

@@ -12,11 +12,13 @@ import {
   decryptDropBundle,
   decryptOfflineDropFile,
   deriveDropSessionKey,
+  deriveTrustedRelayChannel,
   encodeMvSyncToken,
   encryptDropBundle,
   encryptOfflineDropFile,
   generateEphemeralEcdhKeyPair,
   generatePrivatePairingCode,
+  shouldCompressDropBundle,
   verifyPairProof,
 } from '../src/shared/mvDropCrypto';
 import { migrateManifest } from '../src/shared/schema/migrations';
@@ -766,6 +768,115 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
     } finally {
       hostA.stopSession();
       clientB.stopSession();
+    }
+  });
+
+  it('skips wasted GZIP on pre-compressed media blobs > 1 MB and derives deterministic trusted relay channels', () => {
+    const mediaBlob = crypto.randomBytes(1200 * 1024).toString('base64');
+    const mediaBundle = {
+      protocol: 'MV-DROP-1' as const,
+      senderDeviceName: 'PC-A',
+      sentAt: new Date().toISOString(),
+      folders: [],
+      items: [
+        {
+          id: 'itm-video-1',
+          kind: 'file' as const,
+          folderId: null,
+          title: 'clip.mp4',
+          tags: [],
+          favorite: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          file: {
+            blobId: 'blob-vid-1',
+            originalName: 'clip.mp4',
+            extension: 'mp4',
+            mimeType: 'video/mp4',
+            size: 1200 * 1024,
+            sha256: 'abc',
+          },
+        },
+      ],
+      blobs: { 'blob-vid-1': mediaBlob },
+    };
+    expect(shouldCompressDropBundle(mediaBundle)).toBe(false);
+
+    const key = crypto.randomBytes(32);
+    const env = encryptDropBundle(key, 'sid-media-1', mediaBundle, true);
+    expect(env.cmp).toBe('none');
+    const dec = decryptDropBundle(key, env);
+    expect(dec.items[0].title).toBe('clip.mp4');
+
+    const ch1 = deriveTrustedRelayChannel('test-trusted-key-base64==');
+    const ch2 = deriveTrustedRelayChannel('test-trusted-key-base64==');
+    expect(ch1).toMatch(/^[a-f0-9]{32}$/);
+    expect(ch1).toBe(ch2);
+  });
+
+  it('exchanges encrypted TrustedSyncPeer grants and supports 1-tap re-sync without QR code until forgotten', async () => {
+    const rootHost = await makeTempDir();
+    const rootClient = await makeTempDir();
+    const mgrHost = new VaultManager(path.join(rootHost, 'idx.json'), 16384);
+    const mgrClient = new VaultManager(path.join(rootClient, 'idx.json'), 16384);
+    await mgrHost.createVault(path.join(rootHost, 'host.mvault'), 'HOST-PC', 'HostPass!2026');
+    await mgrClient.createVault(path.join(rootClient, 'client.mvault'), 'CLIENT-PC', 'ClientPass!2026');
+
+    const host = new MvDropServer(mgrHost, () => {});
+    const client = new MvDropServer(mgrClient, () => {});
+
+    try {
+      // 1. Initial QR/Token sync establishes encrypted TrustedSyncPeer grant on both sides
+      const s1 = await host.startSession({ includeCodeInQr: true, relayEnabled: false });
+      await client.syncWithPeer({ tokenOrQr: s1.syncToken, direction: 'both' });
+
+      const clientPeers = mgrClient.getManifest().settings.trustedPeers || [];
+      const hostPeers = mgrHost.getManifest().settings.trustedPeers || [];
+      expect(clientPeers.length).toBe(1);
+      expect(hostPeers.length).toBe(1);
+      const savedPeerId = clientPeers[0].peerId;
+
+      // Add a new item on Host and restart Host with a brand-new session & pairing code!
+      const hm = mgrHost.getManifest();
+      hm.items.push({
+        id: 'itm-after-trust-1',
+        kind: 'note',
+        folderId: null,
+        title: 'Synced Via 1-Tap Trust',
+        tags: [],
+        favorite: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        note: { format: 'markdown', content: 'Zero QR scan required!' },
+      });
+      await mgrHost.saveManifest(hm);
+
+      const s2 = await host.startSession({ includeCodeInQr: true, relayEnabled: false });
+      expect(s2.pairingCode).not.toBe(s1.pairingCode);
+
+      // Update saved peer port/IP to match ephemeral test port on loopback
+      const cm = mgrClient.getManifest();
+      cm.settings.trustedPeers = (cm.settings.trustedPeers || []).map((p) =>
+        p.peerId === savedPeerId ? { ...p, lastIps: ['127.0.0.1'], port: s2.port } : p
+      );
+      await mgrClient.saveManifest(cm);
+
+      // 2. 1-Tap Trusted Re-Sync succeeds WITHOUT knowing s2.pairingCode!
+      const trustedRes = await client.syncWithTrustedPeer({
+        peerId: savedPeerId,
+        direction: 'both',
+      });
+      expect(trustedRes.receivedItems).toBe(1);
+      expect(mgrClient.getManifest().items.some((i) => i.id === 'itm-after-trust-1')).toBe(true);
+
+      // 3. After Host forgets the trusted device, further 1-tap attempts MUST be rejected!
+      await host.forgetTrustedPeer(savedPeerId);
+      await expect(
+        client.syncWithTrustedPeer({ peerId: savedPeerId, direction: 'both' })
+      ).rejects.toThrow(/no longer trusted/i);
+    } finally {
+      host.stopSession();
+      client.stopSession();
     }
   });
 });

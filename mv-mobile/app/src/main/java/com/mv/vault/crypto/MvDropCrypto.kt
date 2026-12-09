@@ -145,6 +145,39 @@ object MvDropCrypto {
         return "${padded.substring(0, 3)}-${padded.substring(3, 6)}"
     }
 
+    fun deriveTrustedRelayChannel(trustedKeyBase64: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val digest = md.digest("MV-TRUST-CH:${trustedKeyBase64.trim()}".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    private val PRECOMPRESSED_EXTS = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "heic", "avif",
+        "mp4", "mov", "mkv", "webm", "avi",
+        "mp3", "aac", "m4a", "ogg", "opus", "flac",
+        "zip", "gz", "bz2", "xz", "7z", "rar", "apk",
+        "pdf", "docx", "xlsx", "pptx"
+    )
+
+    fun shouldCompressBundle(bundle: JSONObject): Boolean {
+        val items = bundle.optJSONArray("items") ?: return true
+        val blobs = bundle.optJSONObject("blobs") ?: return true
+        var totalBlobBytes = 0L
+        var precompressedBytes = 0L
+        for (i in 0 until items.length()) {
+            val it = items.optJSONObject(i) ?: continue
+            if (it.optString("kind") != "file") continue
+            val f = it.optJSONObject("file") ?: continue
+            val bid = f.optString("blobId")
+            if (bid.isBlank() || !blobs.has(bid)) continue
+            val sz = f.optLong("size", 0L).let { if (it > 0L) it else (blobs.optString(bid).length * 3L) / 4L }
+            totalBlobBytes += sz
+            val ext = f.optString("extension").lowercase(Locale.US).trimStart('.')
+            if (ext in PRECOMPRESSED_EXTS) precompressedBytes += sz
+        }
+        return !(totalBlobBytes >= 1024L * 1024L && precompressedBytes.toDouble() / totalBlobBytes.toDouble() >= 0.75)
+    }
+
     fun encodeSyncToken(qrJson: String): String {
         val b64 = Base64.encodeToString(
             qrJson.toByteArray(Charsets.UTF_8),

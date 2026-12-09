@@ -59,6 +59,24 @@ export function decodeMvSyncToken(rawInput: string): string {
   return trimmed;
 }
 
+const PRECOMPRESSED_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'avif',
+  'mp4', 'mov', 'mkv', 'webm', 'avi',
+  'mp3', 'aac', 'm4a', 'ogg', 'opus', 'flac',
+  'zip', 'gz', 'bz2', 'xz', '7z', 'rar', 'apk',
+  'pdf', 'docx', 'xlsx', 'pptx',
+]);
+
+export interface MvDropTrustedGrant {
+  peerId: string;
+  deviceName: string;
+  trustedKeyBase64: string;
+  ips?: string[];
+  port?: number;
+  btMac?: string | null;
+  relayUrl?: string;
+}
+
 export interface MvDropPayloadBundle {
   protocol: 'MV-DROP-1';
   senderDeviceName: string;
@@ -67,6 +85,40 @@ export interface MvDropPayloadBundle {
   items: VaultItem[];
   /** Map of blobId -> base64 raw file bytes (decrypted in RAM inside encrypted tunnel only) */
   blobs: Record<string, string>;
+  /** Optional encrypted 1-tap trusted-device grant exchanged inside AES-256-GCM tunnel only */
+  trustedGrant?: MvDropTrustedGrant;
+}
+
+/** Deterministic blind relay channel ID derived from a 256-bit trustedKey (zero plaintext key exposure). */
+export function deriveTrustedRelayChannel(trustedKeyBase64: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`MV-TRUST-CH:${trustedKeyBase64.trim()}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+/**
+ * Smart compression heuristic: skips wasted GZIP CPU cycles when a sync bundle is dominated
+ * by large already-compressed media/archives (> 1 MB), while still compressing text/JSON/notes 70-85%.
+ */
+export function shouldCompressDropBundle(bundle: MvDropPayloadBundle): boolean {
+  let totalBlobBytes = 0;
+  let precompressedBlobBytes = 0;
+  for (const item of bundle.items || []) {
+    if (item.kind === 'file' && item.file?.blobId && bundle.blobs?.[item.file.blobId]) {
+      const sz = item.file.size || Math.floor((bundle.blobs[item.file.blobId].length * 3) / 4);
+      totalBlobBytes += sz;
+      const ext = (item.file.extension || '').toLowerCase().replace(/^\./, '');
+      if (PRECOMPRESSED_EXTENSIONS.has(ext)) {
+        precompressedBlobBytes += sz;
+      }
+    }
+  }
+  if (totalBlobBytes >= 1024 * 1024 && precompressedBlobBytes / totalBlobBytes >= 0.75) {
+    return false;
+  }
+  return true;
 }
 
 export function normalizePairingCode(code: string): string {
@@ -165,7 +217,8 @@ export function encryptDropBundle(
   let payloadToEncrypt = rawPlain;
   let cmp: 'gzip' | 'none' = 'none';
 
-  if (enableCompression && rawPlain.length >= 128) {
+  const allowGzip = enableCompression && shouldCompressDropBundle(bundle);
+  if (allowGzip && rawPlain.length >= 128) {
     const zipped = zlib.gzipSync(rawPlain, { level: 6 });
     if (zipped.length < rawPlain.length) {
       payloadToEncrypt = zipped;

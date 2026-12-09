@@ -231,6 +231,18 @@ export interface VaultTransaction {
   notes?: string;
 }
 
+export interface TrustedSyncPeer {
+  peerId: string;
+  deviceName: string;
+  trustedKeyBase64: string;
+  lastIps: string[];
+  port: number;
+  btMac?: string | null;
+  relayUrl?: string;
+  pairedAt: string;
+  lastSyncedAt?: string;
+}
+
 export interface VaultSettings {
   autoLockMinutes: number;
   clipboardClearSeconds: number;
@@ -247,6 +259,7 @@ export interface VaultSettings {
   lockOnSleepEnabled: boolean;
   autoCheckUpdates?: boolean;
   operatorCallsign: string;
+  trustedPeers?: TrustedSyncPeer[];
 }
 
 export interface VaultManifest {

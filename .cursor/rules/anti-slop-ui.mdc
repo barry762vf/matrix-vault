@@ -1,0 +1,16 @@
+---
+description: Anti-Slop UI & Engineering Craft Standard for MV — Matrix Vault (PC & Android)
+alwaysApply: true
+---
+
+# MV Anti-Slop UI & Code Standard
+
+Apply on every UI, copy, and architecture change across `src/` (Electron/React) and `mv-mobile/` (Kotlin/Compose):
+
+1. **No Box-in-Box Dashboard Slop:** Never nest bordered cards inside bordered cards or place dashed empty-state boxes inside already-bordered panels. Use flat obsidian canvas (`#060908`) → surface (`#0B110E`) → `1px` hairlines (`rgba(255,255,255,0.08)`).
+2. **Zero Technical Buzzword Spam in Headers:** Keep `AES-256-GCM`, `HKDF-SHA256`, `ECDH P-256`, `Rust Core`, and `Zero-Knowledge RAM` out of everyday workspace titles/subtitles. Show plain human labels (`Vault`, `Passwords`, `Sync`, `Updates`).
+3. **Zero Filler Paragraphs:** Never write multi-line instructions under self-explanatory headings or buttons. Cut every redundant word.
+4. **Restrained Single Accent:** Reserve `--mv-primary` (`#10e87a`) strictly for active state, focal QR codes, and primary CTAs. Never use rainbow KPI icon tiles, blurred background orbs, glossy button gradients, or `translateY` neon hover bounce.
+5. **Typography & Numbers:** Use `tabular-nums` for counters, safety codes, and countdowns. Zero emojis in UI code (Lucide / Material icons only).
+6. **Platform-Specific Visual Patch Notes:** Every release (`v*`) MUST include separate Windows PC and Android Mobile visual patch notes with miniature in-app UI mockups, exact "Where to Find It" navigation badges, and concise "How to Use It" steps — auto-shown once after installing an update.
+7. **Zero Compiler Warnings & Lean Files:** Keep UI modules focused, remove dead components/imports immediately, and never block the UI thread on crypto or image decoding.

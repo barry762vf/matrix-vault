@@ -68,7 +68,8 @@ data class PendingMobileDrop(
     val safetyCode: String,
     val folders: List<MvFolder>,
     val items: List<MvItem>,
-    val blobsBase64: Map<String, String>
+    val blobsBase64: Map<String, String>,
+    val trustedGrant: TrustedPeer? = null
 )
 
 data class ParsedQrDrop(
@@ -309,6 +310,7 @@ class MvDropEngine(private val repo: VaultRepository) {
     private fun buildInventoryArray(manifest: MvManifest): JSONArray {
         return JSONArray().apply {
             for (it in manifest.items) {
+                if (it.deletedAt != null) continue
                 put(JSONObject().apply {
                     put("id", it.id)
                     put("updatedAt", it.updatedAt)
@@ -321,15 +323,16 @@ class MvDropEngine(private val repo: VaultRepository) {
         manifest: MvManifest,
         filterItemIds: Set<String>? = null
     ): JSONObject {
+        val activeItems = manifest.items.filter { it.deletedAt == null }
         val itemsToSend = if (filterItemIds != null) {
-            manifest.items.filter { it.id in filterItemIds }
+            activeItems.filter { it.id in filterItemIds }
         } else {
-            manifest.items
+            activeItems
         }
         val blobsObj = JSONObject()
         for (it in itemsToSend) {
             val bid = it.file?.blobId ?: continue
-            if (!blobsObj.has(bid) && (it.file.size <= 25L * 1024L * 1024L)) {
+            if (!blobsObj.has(bid) && (it.file.size <= 100L * 1024L * 1024L)) {
                 try {
                     val raw = repo.readBlob(bid)
                     blobsObj.put(bid, MvVaultCrypto.b64Encode(raw))
@@ -449,6 +452,42 @@ class MvDropEngine(private val repo: VaultRepository) {
         )
     }
 
+    suspend fun autoSyncWithTrustedPeer(
+        peer: TrustedPeer,
+        manifest: MvManifest,
+        direction: String = "both",
+        onProgress: (TransferProgressState) -> Unit = {}
+    ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
+        onProgress(TransferProgressState("connecting", peerName = peer.deviceName, detail = "1-Tap re-syncing with ${peer.deviceName}..."))
+        val reachableIp = findReachableIpOrNull(peer.lastIps, peer.port)
+        if (reachableIp != null) {
+            val base = "http://$reachableIp:${peer.port}"
+            val label = if (reachableIp == "127.0.0.1") "Trusted USB" else "Trusted Wi-Fi"
+            return@withContext runSyncOverTransport(
+                code = peer.trustedKeyBase64,
+                manifest = manifest,
+                transportLabel = label,
+                direction = direction,
+                trustedPeerId = peer.peerId,
+                onProgress = onProgress,
+                httpCall = { method, path, body ->
+                    if (method == "GET") httpGet("$base$path") else httpPost("$base$path", body)
+                }
+            )
+        }
+
+        val trustedCh = MvDropCrypto.deriveTrustedRelayChannel(peer.trustedKeyBase64)
+        autoSyncOverBlindRelay(
+            relayBaseUrl = peer.relayUrl.ifBlank { DEFAULT_RELAY_URL },
+            channelId = trustedCh,
+            code = peer.trustedKeyBase64,
+            manifest = manifest,
+            direction = direction,
+            trustedPeerId = peer.peerId,
+            onProgress = onProgress
+        )
+    }
+
     /**
      * Zero-Knowledge Encrypted Blind Relay (`MV-RELAY-1`) with Smart Diff & GZIP Compression.
      * Relay never sees Private Pairing Code, ECDH private keys, session keys, or plaintext items.
@@ -459,6 +498,7 @@ class MvDropEngine(private val repo: VaultRepository) {
         code: String,
         manifest: MvManifest,
         direction: String = "both",
+        trustedPeerId: String? = null,
         onProgress: (TransferProgressState) -> Unit = {}
     ): BidirectionalSyncResult = withContext(Dispatchers.IO) {
         val cleanBase = relayBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_URL }
@@ -494,6 +534,7 @@ class MvDropEngine(private val repo: VaultRepository) {
                 put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                 put("clientDirection", direction)
                 put("clientInventory", buildInventoryArray(manifest))
+                if (!trustedPeerId.isNullOrBlank()) put("trustedPeerId", trustedPeerId)
             }.toString()
             relayPost("$cleanBase/mv1-$channelId-s2-pair-$reqId", pairReq)
 
@@ -520,7 +561,12 @@ class MvDropEngine(private val repo: VaultRepository) {
             val sendingCount = phoneBundle.optJSONArray("items")?.length() ?: 0
             onProgress(TransferProgressState("sending", peerName = peerName, sentCount = sendingCount, detail = if (sendingCount > 0) "Sending $sendingCount encrypted item(s)..." else "Checking updates from $peerName..."))
 
-            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString(), enableCompression = true)
+            val reqEnv = MvDropCrypto.encryptEnvelope(
+                key,
+                sid,
+                phoneBundle.toString(),
+                enableCompression = MvDropCrypto.shouldCompressBundle(phoneBundle)
+            )
             relayPost("$cleanBase/mv1-$channelId-s4-req-$reqId", reqEnv.toString())
 
             // Step 5: Receive compressed + AES-256-GCM encrypted delta envelope
@@ -676,6 +722,7 @@ class MvDropEngine(private val repo: VaultRepository) {
         manifest: MvManifest,
         transportLabel: String,
         direction: String = "both",
+        trustedPeerId: String? = null,
         onProgress: (TransferProgressState) -> Unit = {},
         httpCall: (String, String, String) -> String
     ): BidirectionalSyncResult {
@@ -701,6 +748,7 @@ class MvDropEngine(private val repo: VaultRepository) {
                         put("clientDeviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                         put("clientDirection", direction)
                         put("clientInventory", buildInventoryArray(manifest))
+                        if (!trustedPeerId.isNullOrBlank()) put("trustedPeerId", trustedPeerId)
                     }.toString()
                 )
             )
@@ -723,7 +771,12 @@ class MvDropEngine(private val repo: VaultRepository) {
             }
             val sendingCount = phoneBundle.optJSONArray("items")?.length() ?: 0
             onProgress(TransferProgressState("sending", peerName = peerName, sentCount = sendingCount, detail = if (sendingCount > 0) "Sending $sendingCount encrypted item(s)..." else "Checking updates from $peerName..."))
-            val reqEnv = MvDropCrypto.encryptEnvelope(key, sid, phoneBundle.toString(), enableCompression = true)
+            val reqEnv = MvDropCrypto.encryptEnvelope(
+                key,
+                sid,
+                phoneBundle.toString(),
+                enableCompression = MvDropCrypto.shouldCompressBundle(phoneBundle)
+            )
 
             onProgress(TransferProgressState("receiving", peerName = peerName, sentCount = sendingCount, detail = "Receiving encrypted updates..."))
             val replyEnv = JSONObject(httpCall("POST", "/mv-drop/sync", reqEnv.toString()))
@@ -1316,12 +1369,34 @@ class MvDropEngine(private val repo: VaultRepository) {
             val k = keys.next()
             blobs[k] = blobsObj.getString(k)
         }
+        val grantObj = bundle.optJSONObject("trustedGrant")
+        val trustedGrant = if (grantObj != null) {
+            val gId = grantObj.optString("peerId")
+            val gKey = grantObj.optString("trustedKeyBase64")
+            if (gId.isNotBlank() && gKey.isNotBlank()) {
+                val ipsArr = grantObj.optJSONArray("ips") ?: JSONArray()
+                val ips = (0 until ipsArr.length()).mapNotNull { j ->
+                    ipsArr.optString(j).takeIf { it.isNotBlank() }
+                }
+                TrustedPeer(
+                    peerId = gId,
+                    deviceName = grantObj.optString("deviceName", bundle.optString("senderDeviceName", "MV PC")),
+                    trustedKeyBase64 = gKey,
+                    lastIps = ips,
+                    port = grantObj.optInt("port", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT },
+                    btMac = grantObj.optString("btMac").ifBlank { null },
+                    relayUrl = grantObj.optString("relayUrl", DEFAULT_RELAY_URL).ifBlank { DEFAULT_RELAY_URL },
+                    pairedAt = Instant.now().toString()
+                )
+            } else null
+        } else null
         return PendingMobileDrop(
             senderDeviceName = bundle.optString("senderDeviceName", "MV PC"),
             safetyCode = safetyCode,
             folders = (0 until fArr.length()).map { MvFolder.fromJson(fArr.getJSONObject(it)) },
             items = (0 until iArr.length()).map { MvItem.fromJson(iArr.getJSONObject(it)) },
-            blobsBase64 = blobs
+            blobsBase64 = blobs,
+            trustedGrant = trustedGrant
         )
     }
 

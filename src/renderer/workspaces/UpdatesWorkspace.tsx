@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import {
   MV_CURRENT_VERSION,
@@ -19,6 +20,7 @@ interface UpdatesWorkspaceProps {
   settings: VaultSettings;
   onUpdateSettings: (patch: Partial<VaultSettings>) => void;
   onUpdateFound?: (version: string | null) => void;
+  onOpenPatchNotes?: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -26,6 +28,7 @@ export const UpdatesWorkspace: React.FC<UpdatesWorkspaceProps> = ({
   settings,
   onUpdateSettings,
   onUpdateFound,
+  onOpenPatchNotes,
   onToast,
 }) => {
   const [checking, setChecking] = useState(false);
@@ -116,15 +119,30 @@ export const UpdatesWorkspace: React.FC<UpdatesWorkspaceProps> = ({
               Installed v{MV_CURRENT_VERSION} · GitHub Releases
             </p>
           </div>
-          <button
-            type="button"
-            className="mv-btn mv-btn-primary py-2 px-4 text-xs"
-            disabled={checking || installing}
-            onClick={handleCheck}
-          >
-            <RefreshCw size={13} className={checking ? 'animate-spin' : ''} />
-            {checking ? 'Checking...' : 'Check for Updates'}
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenPatchNotes && (
+              <button
+                type="button"
+                className="mv-btn py-2 px-3.5 text-xs"
+                onClick={() => {
+                  retroSfx.click();
+                  onOpenPatchNotes();
+                }}
+              >
+                <Sparkles size={13} className="text-[var(--mv-primary)]" />
+                What’s New
+              </button>
+            )}
+            <button
+              type="button"
+              className="mv-btn mv-btn-primary py-2 px-4 text-xs"
+              disabled={checking || installing}
+              onClick={handleCheck}
+            >
+              <RefreshCw size={13} className={checking ? 'animate-spin' : ''} />
+              {checking ? 'Checking...' : 'Check for Updates'}
+            </button>
+          </div>
         </header>
 
         {error && (

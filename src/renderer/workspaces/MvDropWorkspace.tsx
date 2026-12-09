@@ -30,7 +30,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { VaultFolder, VaultItem, VaultManifest } from '../../shared/types';
+import type { TrustedSyncPeer, VaultFolder, VaultItem, VaultManifest } from '../../shared/types';
 import type { IncomingDropOffer, MvDropSessionInfo } from '../../main/sync/mvDropServer';
 import type { MvDropSyncDirection } from '../../shared/mvDropCrypto';
 import { formatBytes } from '../registries/viewerRegistry';
@@ -40,6 +40,7 @@ import { retroSfx } from '../audio/retroSfx';
 interface MvDropWorkspaceProps {
   folders: VaultFolder[];
   items: VaultItem[];
+  trustedPeers?: TrustedSyncPeer[];
   preselectedItemIds?: string[];
   preselectedFolderIds?: string[];
   onManifestUpdated: (manifest: VaultManifest) => void;
@@ -84,6 +85,7 @@ const DIRECTION_OPTIONS: Array<{
 export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
   folders,
   items,
+  trustedPeers = [],
   preselectedItemIds = [],
   preselectedFolderIds = [],
   onManifestUpdated,
@@ -260,6 +262,49 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
   const handleSelectIp = async (ip: string) => {
     const updated = await window.mvApi.mvDropSetOptions({ preferredIp: ip });
     if (updated) setSessionInfo(updated);
+  };
+
+  const handleSyncTrustedPeer = async (peer: TrustedSyncPeer) => {
+    setConnectBusy(true);
+    setSendStatus(null);
+    setTransferState({ phase: 'handshaking', peerName: peer.deviceName, sentItems: 0, receivedItems: 0 });
+    try {
+      const res = await window.mvApi.mvDropSyncTrustedPeer({
+        peerId: peer.peerId,
+        direction: clientDirection,
+      });
+      onManifestUpdated(res.manifest);
+      retroSfx.success();
+      setTransferState({
+        phase: 'done',
+        peerName: res.peerDeviceName,
+        sentItems: res.sentItems,
+        receivedItems: res.receivedItems,
+      });
+      setSendStatus(
+        `1-Tap synced with ${res.peerDeviceName} (${res.connectedVia}) · ↑ ${res.sentItems}, ↓ ${res.receivedItems}`
+      );
+      onToast(`1-Tap synced with ${res.peerDeviceName}`);
+    } catch (err) {
+      retroSfx.error();
+      setTransferState({ phase: 'idle', peerName: '', sentItems: 0, receivedItems: 0 });
+      const msg = err instanceof Error ? err.message : 'Trusted sync failed';
+      setSendStatus(msg);
+      onToast(msg);
+    } finally {
+      setConnectBusy(false);
+    }
+  };
+
+  const handleForgetTrustedPeer = async (peer: TrustedSyncPeer) => {
+    try {
+      const updated = await window.mvApi.mvDropForgetTrustedPeer(peer.peerId);
+      onManifestUpdated(updated);
+      retroSfx.click();
+      onToast(`Removed ${peer.deviceName} from Trusted Devices`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not remove trusted device');
+    }
   };
 
   const handleConnectToPeer = async () => {
@@ -512,6 +557,48 @@ export const MvDropWorkspace: React.FC<MvDropWorkspaceProps> = ({
           </button>
         </div>
       </header>
+
+      {/* TRUSTED DEVICES — 1-TAP RE-SYNC STRIP (Zero QR Scan!) */}
+      {trustedPeers.length > 0 && (
+        <section className="rounded-xl border border-white/[0.08] bg-black/30 px-4 py-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <ShieldCheck size={14} className="text-[var(--mv-primary)]" />
+              Trusted Devices
+              <span className="text-[11px] font-normal text-[var(--mv-text-muted)]">
+                1-tap re-sync without scanning QR
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {trustedPeers.map((peer) => (
+              <div
+                key={peer.peerId}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-black/45 pl-2.5 pr-1 py-1"
+              >
+                <button
+                  type="button"
+                  disabled={connectBusy}
+                  onClick={() => handleSyncTrustedPeer(peer)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-white hover:text-[var(--mv-primary-bright)] transition-colors"
+                  title="1-Tap Encrypted Re-Sync"
+                >
+                  <Smartphone size={12} className="text-[var(--mv-primary)]" />
+                  <span>{peer.deviceName}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleForgetTrustedPeer(peer)}
+                  className="p-1 rounded text-[var(--mv-text-muted)] hover:text-rose-400 transition-colors"
+                  title={`Forget ${peer.deviceName}`}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* LIVE ANIMATED TRANSFER BEAM BANNER (Shows when Giving / Getting / Done!) */}
       {(isTransferring || transferState.phase === 'done') && (

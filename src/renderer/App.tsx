@@ -58,6 +58,8 @@ import { SpotlightSearchBar } from './components/SpotlightSearchBar';
 import { CreationStudioModal, type StudioCreationKind } from './components/CreationStudioModal';
 import { QuickLookModal } from './components/QuickLookModal';
 import { FolderPinModal } from './components/FolderPinModal';
+import { PatchNotesModal } from './components/PatchNotesModal';
+import { MV_CURRENT_VERSION } from '../shared/updater';
 import type { SettingsTabId } from './components/SettingsModal';
 
 // Lazy-load heavy offline viewers, workspaces & settings so MV boots instantaneously!
@@ -187,6 +189,10 @@ export const App: React.FC = () => {
     tab: 'appearance',
   });
   const [showPalette, setShowPalette] = useState(false);
+  const [patchNotesModal, setPatchNotesModal] = useState<{ open: boolean; auto: boolean }>({
+    open: false,
+    auto: false,
+  });
   const [showIntakeModal, setShowIntakeModal] = useState(false);
   const [intakeTargetFolderId, setIntakeTargetFolderId] = useState<string | null>(null);
 
@@ -331,11 +337,28 @@ export const App: React.FC = () => {
       setClipSecondsLeft(0);
       showToast('Clipboard cleared');
     });
+    const offQuickSearch = window.mvApi.onQuickSearch(() => {
+      setShowPalette(true);
+    });
     return () => {
       offLock();
       offClip();
+      offQuickSearch();
     };
   }, [showToast, clearExternalDrag]);
+
+  // Auto-show Windows Patch Notes once immediately after installing a new version
+  useEffect(() => {
+    if (!session) return;
+    try {
+      const seen = window.localStorage.getItem('mv_last_seen_patch_notes_win');
+      if (seen !== MV_CURRENT_VERSION) {
+        setPatchNotesModal({ open: true, auto: true });
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }, [session?.vaultPath]);
 
   useEffect(() => {
     if (!session || settings.autoLockMinutes <= 0) return;
@@ -1972,6 +1995,7 @@ export const App: React.FC = () => {
                   <MvDropWorkspace
                     folders={manifest.folders}
                     items={manifest.items}
+                    trustedPeers={settings.trustedPeers || []}
                     preselectedItemIds={dropPreselect.itemIds}
                     preselectedFolderIds={dropPreselect.folderIds}
                     onManifestUpdated={(updated) =>
@@ -1987,6 +2011,7 @@ export const App: React.FC = () => {
                     settings={settings}
                     onUpdateSettings={updateSettings}
                     onUpdateFound={(ver) => setAvailableUpdateVersion(ver)}
+                    onOpenPatchNotes={() => setPatchNotesModal({ open: true, auto: false })}
                     onToast={showToast}
                   />
                 </Suspense>
@@ -2906,6 +2931,21 @@ export const App: React.FC = () => {
               defaultFolderId={intakeTargetFolderId}
               onExecute={handleImportPaths}
               onClose={() => setShowIntakeModal(false)}
+            />
+          )}
+
+          {/* WINDOWS VISUAL PATCH NOTES (Auto-shown once after update + anytime via Updates > What's New) */}
+          {patchNotesModal.open && manifest && (
+            <PatchNotesModal
+              autoOpened={patchNotesModal.auto}
+              onClose={() => {
+                try {
+                  window.localStorage.setItem('mv_last_seen_patch_notes_win', MV_CURRENT_VERSION);
+                } catch {
+                  // Ignore
+                }
+                setPatchNotesModal({ open: false, auto: false });
+              }}
             />
           )}
 
