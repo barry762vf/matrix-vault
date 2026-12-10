@@ -817,11 +817,21 @@ function registerIpcHandlers(): void {
     mvChatServer = null;
     trimRuntimeMemory();
   });
+  ipcMain.handle('mv:chatSetRadarVisible', (_evt, visible: boolean) => {
+    mvChatServer?.setRadarVisible(visible);
+    if (!visible && mvChatServer && !mvChatServer.getState().active) {
+      mvChatServer = null;
+      trimRuntimeMemory();
+    }
+  });
+  ipcMain.handle('mv:chatMarkRead', (_evt, chatId: string) => {
+    mvChatServer?.markChatRead(chatId);
+  });
   ipcMain.handle('mv:chatGetState', () => ensureMvChatServer().getState());
   ipcMain.handle('mv:chatUpdateProfile', (_evt, patch: Partial<ChatProfile>) =>
     ensureMvChatServer().updateProfile(patch)
   );
-  ipcMain.handle('mv:chatDiscoverIp', (_evt, args: { ip: string; port: number }) =>
+  ipcMain.handle('mv:chatDiscoverIp', (_evt, args: { ip: string; port?: number }) =>
     ensureMvChatServer().discoverManualIp(args.ip, args.port)
   );
   ipcMain.handle('mv:chatStartWithPeer', (_evt, peerId: string) =>

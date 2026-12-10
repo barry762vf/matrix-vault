@@ -117,9 +117,10 @@ export function deriveInitialChainKey(rootKey: Buffer, senderProfileId: string):
 }
 
 /**
- * Advances symmetric ratchet by 1 step and zeros the previous chain key in RAM!
+ * Non-destructive ratchet step: derives (msgKey, nextChainKey) without mutating currentChainKey.
+ * Callers MUST zero the old currentChainKey once transmission/decryption succeeds (forward secrecy).
  */
-export function advanceChatRatchet(
+export function deriveChatRatchetStep(
   currentChainKey: Buffer,
   seq: number
 ): { msgKey: Buffer; nextChainKey: Buffer } {
@@ -131,8 +132,19 @@ export function advanceChatRatchet(
     .createHmac('sha256', currentChainKey)
     .update(`NEXT:${seq}`)
     .digest();
-  currentChainKey.fill(0);
   return { msgKey, nextChainKey };
+}
+
+/**
+ * Advances symmetric ratchet by 1 step and zeros the previous chain key in RAM!
+ */
+export function advanceChatRatchet(
+  currentChainKey: Buffer,
+  seq: number
+): { msgKey: Buffer; nextChainKey: Buffer } {
+  const step = deriveChatRatchetStep(currentChainKey, seq);
+  currentChainKey.fill(0);
+  return step;
 }
 
 export function encryptChatPacket(

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
+  Copy,
   Edit3,
   Flame,
   Laptop,
@@ -10,9 +11,11 @@ import {
   Package,
   Paperclip,
   Plus,
+  QrCode,
   Radio,
   Search,
   Send,
+  Shield,
   ShieldCheck,
   Smartphone,
   Timer,
@@ -34,7 +37,7 @@ interface SecretChatWorkspaceProps {
 const AVATAR_PALETTE = ['#10e87a', '#22d3ee', '#38bdf8', '#a855f7', '#f59e0b', '#f43f5e'];
 
 const TTL_OPTIONS = [
-  { label: 'Off', sec: 0 },
+  { label: 'Keep in RAM', sec: 0 },
   { label: '15s', sec: 15 },
   { label: '1m', sec: 60 },
   { label: '5m', sec: 300 },
@@ -93,7 +96,8 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   const [pBio, setPBio] = useState('');
   const [pColor, setPColor] = useState('#10e87a');
 
-  // Manual IP connect fallback
+  // QR & Manual IP connect fallback
+  const [showQrBox, setShowQrBox] = useState(false);
   const [showManualIp, setShowManualIp] = useState(false);
   const [manualAddr, setManualAddr] = useState('');
 
@@ -102,6 +106,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   const [shareQuery, setShareQuery] = useState('');
   const [selectedShareIds, setSelectedShareIds] = useState<string[]>([]);
 
+  const lastNoticeIdRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -109,12 +114,17 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
     const unsub = window.mvApi.onMvChatUpdate((next) => {
       if (!mounted) return;
       setState(next);
+      if (next.lastNotice && next.lastNotice.id > lastNoticeIdRef.current) {
+        lastNoticeIdRef.current = next.lastNotice.id;
+        onToast(next.lastNotice.text);
+      }
     });
     window.mvApi
       .mvChatStart()
       .then((initial) => {
         if (!mounted) return;
         setState(initial);
+        if (initial.lastNotice) lastNoticeIdRef.current = initial.lastNotice.id;
         if (initial.profile) {
           setPName(initial.profile.displayName);
           setPHandle(initial.profile.handle);
@@ -126,15 +136,14 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
         if (mounted) onToast(err instanceof Error ? err.message : 'Could not start Secret Chat');
       });
 
-    // Lightweight 1s ticker ONLY for live disappearing-message countdowns
     const tick = setInterval(() => setNowMs(Date.now()), 1000);
 
     return () => {
       mounted = false;
       clearInterval(tick);
       unsub();
-      // Zero idle RAM & network drain when leaving Secret Chat
-      void window.mvApi.mvChatStop();
+      // Pause radar broadcast on tab leave; keeps any active chat alive, shuts down completely if idle!
+      void window.mvApi.mvChatSetRadarVisible(false);
     };
   }, [onToast]);
 
@@ -159,6 +168,12 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   }, [selectedSession, selectedChatId]);
 
   useEffect(() => {
+    if (selectedSession && selectedSession.unreadCount > 0) {
+      void window.mvApi.mvChatMarkRead(selectedSession.chatId);
+    }
+  }, [selectedSession]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [selectedSession?.messages.length]);
 
@@ -176,8 +191,9 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
         await window.mvApi.mvChatStop();
         const s = await window.mvApi.mvChatGetState();
         setState(s);
+        setSelectedChatId(null);
         retroSfx.click();
-        onToast('Secret Chat radar paused (0 background usage)');
+        onToast('Secret Chat offline — keys wiped & 0 background usage');
       } else {
         const s = await window.mvApi.mvChatStart();
         setState(s);
@@ -186,6 +202,30 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Radar toggle failed');
+    }
+  };
+
+  const handleCopyAddress = async () => {
+    if (!state?.active || !state.port) return;
+    const addr = `${state.localIp}:${state.port}`;
+    try {
+      await navigator.clipboard.writeText(addr);
+      retroSfx.click();
+      onToast(`Copied ${addr}`);
+    } catch {
+      onToast(addr);
+    }
+  };
+
+  const handleAllowFirewall = async () => {
+    setBusyAction('fw');
+    try {
+      const res = await window.mvApi.mvDropEnsureFirewall();
+      onToast(res.message);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Firewall helper failed');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -213,15 +253,10 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   const handleManualConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = manualAddr.trim();
-    const [ip, portStr] = raw.split(':');
-    const port = Number(portStr);
-    if (!ip || !port || Number.isNaN(port)) {
-      onToast('Enter IP:port (example 192.168.1.24:51234)');
-      return;
-    }
+    if (!raw) return;
     setBusyAction('manual');
     try {
-      const peer = await window.mvApi.mvChatDiscoverIp({ ip, port });
+      const peer = await window.mvApi.mvChatDiscoverIp({ ip: raw });
       setManualAddr('');
       setShowManualIp(false);
       retroSfx.success();
@@ -276,11 +311,12 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!selectedSession || selectedSession.status !== 'active' || !draftText.trim() || sending) return;
+    const textToSend = draftText.trim();
     setSending(true);
     try {
       await window.mvApi.mvChatSendText({
         chatId: selectedSession.chatId,
-        text: draftText.trim(),
+        text: textToSend,
       });
       setDraftText('');
       retroSfx.click();
@@ -331,7 +367,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
     await window.mvApi.mvChatBurn(chatId);
     if (selectedChatId === chatId) setSelectedChatId(null);
     retroSfx.click();
-    onToast('Secret Chat burned & keys wiped from RAM on both devices');
+    onToast('Secret Chat burned & keys wiped from RAM');
   };
 
   const profile = state?.profile;
@@ -361,6 +397,17 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
+                onClick={() => setShowQrBox((v) => !v)}
+                className={`p-1.5 rounded-lg transition-colors ${
+                  showQrBox
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'text-[var(--mv-text-muted)] hover:text-white hover:bg-white/10'
+                }`}
+                title="Show Quick Connect QR for Phone"
+              >
+                <QrCode size={14} />
+              </button>
+              <button
                 onClick={() => setEditingProfile((v) => !v)}
                 className="p-1.5 rounded-lg text-[var(--mv-text-muted)] hover:text-white hover:bg-white/10 transition-colors"
                 title="Edit Operator Profile"
@@ -374,7 +421,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                     : 'bg-white/5 border-white/10 text-[var(--mv-text-muted)] hover:text-white'
                 }`}
-                title={state?.active ? 'Radar Online (click to pause)' : 'Radar Paused (click to resume)'}
+                title={state?.active ? 'Go Offline & wipe chat keys' : 'Turn Local Radar ON'}
               >
                 {state?.active ? <Wifi size={14} /> : <WifiOff size={14} />}
               </button>
@@ -388,12 +435,32 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                   state?.active ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
                 }`}
               />
-              {state?.active ? 'Local Radar ON' : 'Radar OFF'}
+              {state?.active ? 'Local Radar ON' : 'Offline'}
             </span>
-            <span className="tabular-nums text-white/80">
-              {state?.active && state.port ? `${state.localIp}:${state.port}` : 'Offline'}
-            </span>
+            <button
+              type="button"
+              onClick={handleCopyAddress}
+              disabled={!state?.active}
+              className="tabular-nums text-white/85 hover:text-[var(--mv-primary)] inline-flex items-center gap-1 transition-colors"
+              title="Click to copy your local IP:Port"
+            >
+              <span>{state?.active && state.port ? `${state.localIp}:${state.port}` : 'Paused'}</span>
+              {state?.active && <Copy size={11} />}
+            </button>
           </div>
+
+          {showQrBox && state?.active && state.qrDataUrl && (
+            <div className="p-3 rounded-xl bg-black/50 border border-[var(--mv-primary)]/30 flex flex-col items-center gap-2 text-center">
+              <img
+                src={state.qrDataUrl}
+                alt="Secret Chat QR"
+                className="w-36 h-36 rounded-lg border border-white/10"
+              />
+              <div className="text-[11px] text-[var(--mv-text-muted)] leading-snug">
+                Scan from <span className="text-white">MV Mobile</span> (top-bar QR scanner) to connect instantly even if your router blocks broadcasts.
+              </div>
+            </div>
+          )}
 
           {editingProfile && (
             <form onSubmit={handleSaveProfile} className="space-y-2 pt-2 border-t border-white/10">
@@ -449,9 +516,8 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Scrollable Directory: Incoming -> Active Chats -> Nearby People */}
+        {/* Scrollable Directory */}
         <div className="flex-1 overflow-y-auto p-3 space-y-4">
-          {/* Incoming Secret Chat Invites */}
           {incomingRequests.length > 0 && (
             <div className="space-y-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 px-1">
@@ -498,7 +564,6 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Active Threads */}
           {activeSessions.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)] px-1">
@@ -548,7 +613,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Nearby Local-Range People */}
+          {/* Nearby People */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)]">
@@ -567,7 +632,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                 <input
                   value={manualAddr}
                   onChange={(e) => setManualAddr(e.target.value)}
-                  placeholder="192.168.1.20:54321"
+                  placeholder="192.168.1.20:54321 or MVCHAT:..."
                   className="mv-input text-xs py-1.5 font-mono"
                 />
                 <button
@@ -581,12 +646,20 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             )}
 
             {(!state?.nearbyPeers || state.nearbyPeers.length === 0) ? (
-              <div className="p-4 rounded-xl bg-black/25 border border-white/5 text-center space-y-1.5">
-                <Radio size={18} className="mx-auto text-[var(--mv-primary)]/70" />
+              <div className="p-3.5 rounded-xl bg-black/25 border border-white/5 text-center space-y-2">
+                <Radio size={18} className="mx-auto text-[var(--mv-primary)]/75" />
                 <div className="text-xs font-medium text-white/85">Scanning same Wi-Fi / hotspot</div>
                 <div className="text-[11px] text-[var(--mv-text-muted)] leading-relaxed">
-                  Open <span className="text-white/80">Secret Chat</span> on another MV PC or Android phone nearby to appear here automatically.
+                  Open <span className="text-white/85">Secret Chat</span> on another MV PC or Android phone, or click the QR icon above to connect directly.
                 </div>
+                <button
+                  type="button"
+                  disabled={busyAction === 'fw'}
+                  onClick={handleAllowFirewall}
+                  className="mv-btn mv-btn-ghost py-1 px-2.5 text-[11px] mx-auto"
+                >
+                  <Shield size={12} className="text-[var(--mv-primary)]" /> Allow Windows Firewall
+                </button>
               </div>
             ) : (
               state.nearbyPeers.map((peer) => (
@@ -639,7 +712,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                 Offline Secret Chat
               </h2>
               <p className="text-xs text-[var(--mv-text-muted)] leading-relaxed">
-                Telegram-grade end-to-end encrypted local messaging & Vault QuickShare between nearby PCs and phones. Zero servers, per-message forward secrecy, and RAM-only ephemeral keys.
+                Telegram-grade end-to-end encrypted local messaging &amp; Vault QuickShare between nearby PCs and phones. Zero servers, per-message forward secrecy, firewall-resilient delivery, and RAM-only ephemeral keys.
               </p>
             </div>
             <div className="grid grid-cols-3 gap-2 w-full pt-2 text-[11px] text-[var(--mv-text-muted)]">
@@ -687,7 +760,6 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 {selectedSession.status === 'active' && (
                   <>
-                    {/* Safety Code & Identicon */}
                     <div
                       className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30"
                       title="Compare this 6-digit code & pattern with your peer to confirm zero MITM"
@@ -703,7 +775,6 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    {/* Self-Destruct TTL Selector */}
                     <div className="flex items-center gap-1 bg-black/40 border border-white/10 rounded-lg px-2 py-1">
                       <Timer size={13} className="text-amber-300" />
                       <select
@@ -730,9 +801,14 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                 <button
                   onClick={() => handleBurn(selectedSession.chatId)}
                   className="mv-btn py-1.5 px-2.5 text-xs bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25"
-                  title="Burn this Secret Chat on both devices & wipe keys from RAM"
+                  title={
+                    selectedSession.status === 'pending-outgoing'
+                      ? 'Cancel outgoing invite'
+                      : 'Burn this Secret Chat on both devices & wipe keys from RAM'
+                  }
                 >
-                  <Flame size={13} /> Burn
+                  <Flame size={13} />
+                  {selectedSession.status === 'pending-outgoing' ? 'Cancel' : 'Burn'}
                 </button>
               </div>
             </div>

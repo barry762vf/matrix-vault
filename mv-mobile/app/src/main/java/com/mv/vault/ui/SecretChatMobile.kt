@@ -1,6 +1,7 @@
 package com.mv.vault.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,14 +15,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -29,10 +34,13 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Wifi
@@ -50,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,8 +68,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,9 +81,19 @@ import com.mv.vault.sync.MobileChatSessionSnapshot
 import com.mv.vault.sync.MvChatEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private val CHAT_AVATAR_HEX = listOf("#10e87a", "#22d3ee", "#38bdf8", "#a855f7", "#f59e0b", "#f43f5e")
 private val CHAT_TTL_OPTIONS = listOf(0 to "Keep", 15 to "15s", 60 to "1m", 300 to "5m", 3600 to "1h")
+private val LOCAL_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+
+private fun formatLocalChatTime(iso: String): String = try {
+    Instant.parse(iso).atZone(ZoneId.systemDefault()).format(LOCAL_TIME_FMT)
+} catch (_: Exception) {
+    iso.substringAfter("T").take(5)
+}
 
 private fun parseChatColor(hex: String, fallback: Color): Color = try {
     Color(android.graphics.Color.parseColor(hex))
@@ -108,6 +129,8 @@ fun SecretChatMobileScreen(
     manifest: MvManifest,
     palette: MvPalette,
     onManifestUpdated: (MvManifest) -> Unit,
+    onScanQr: () -> Unit,
+    onCopyText: (String, String) -> Unit,
     onToast: (String) -> Unit
 ) {
     val chatState by engine.state.collectAsState()
@@ -115,15 +138,25 @@ fun SecretChatMobileScreen(
 
     var activeChatId by remember { mutableStateOf<String?>(null) }
     var editingProfile by remember { mutableStateOf(false) }
+    var showQrBox by remember { mutableStateOf(false) }
     var showManualIp by remember { mutableStateOf(false) }
     var manualAddr by remember { mutableStateOf("") }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastSeenNoticeId by remember { mutableIntStateOf(chatState.lastNotice?.id ?: 0) }
 
-    // Battery-safe lifecycle: start radar ONLY when Secret Chat tab is open, stop immediately on leave!
+    // Battery-safe smart lifecycle: start radar on enter, pause radar on leave (keeps active chats alive, stops completely if idle!)
     DisposableEffect(engine) {
         engine.start()
         onDispose {
-            engine.stop()
+            engine.setRadarVisible(false)
+        }
+    }
+
+    LaunchedEffect(chatState.lastNotice?.id) {
+        val n = chatState.lastNotice
+        if (n != null && n.id > lastSeenNoticeId) {
+            lastSeenNoticeId = n.id
+            onToast(n.text)
         }
     }
 
@@ -136,6 +169,12 @@ fun SecretChatMobileScreen(
 
     val openSession = chatState.sessions.firstOrNull { it.chatId == activeChatId }
 
+    LaunchedEffect(openSession?.chatId, openSession?.unreadCount) {
+        if (openSession != null && openSession.unreadCount > 0) {
+            engine.markChatRead(openSession.chatId)
+        }
+    }
+
     if (openSession != null) {
         MobileSecretChatThread(
             session = openSession,
@@ -144,23 +183,11 @@ fun SecretChatMobileScreen(
             nowMs = nowMs,
             onBack = { activeChatId = null },
             onSendText = { txt ->
-                scope.launch {
-                    try {
-                        engine.sendTextMessage(openSession.chatId, txt)
-                    } catch (e: Exception) {
-                        onToast(e.message ?: "Send failed")
-                    }
-                }
+                engine.sendTextMessage(openSession.chatId, txt)
             },
             onSendItems = { chosen ->
-                scope.launch {
-                    try {
-                        engine.sendVaultItems(openSession.chatId, chosen)
-                        onToast("Sent ${chosen.size} encrypted item(s)")
-                    } catch (e: Exception) {
-                        onToast(e.message ?: "Share failed")
-                    }
-                }
+                engine.sendVaultItems(openSession.chatId, chosen)
+                onToast("Sent ${chosen.size} encrypted item(s)")
             },
             onSaveShared = { msgId ->
                 scope.launch {
@@ -180,12 +207,13 @@ fun SecretChatMobileScreen(
                     activeChatId = null
                     onToast("Secret Chat burned & keys wiped")
                 }
-            }
+            },
+            onToast = onToast
         )
         return
     }
 
-    // DIRECTORY VIEW: Operator Profile + Incoming Invites + Active Chats + Nearby People
+    // DIRECTORY VIEW
     val incoming = chatState.sessions.filter { it.status == "pending-incoming" }
     val ongoing = chatState.sessions.filter { it.status == "active" || it.status == "pending-outgoing" }
 
@@ -193,6 +221,12 @@ fun SecretChatMobileScreen(
     var pHandle by remember(chatState.profile.handle) { mutableStateOf(chatState.profile.handle) }
     var pBio by remember(chatState.profile.bio) { mutableStateOf(chatState.profile.bio) }
     var pColor by remember(chatState.profile.avatarColor) { mutableStateOf(chatState.profile.avatarColor) }
+
+    val qrBitmap = remember(chatState.connectCode, showQrBox) {
+        if (showQrBox && chatState.connectCode.isNotBlank()) {
+            QrCodeGenerator.generateMatrixQr(chatState.connectCode, sizePx = 420)?.asImageBitmap()
+        } else null
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -248,18 +282,29 @@ fun SecretChatMobileScreen(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { editingProfile = !editingProfile }) {
+                            IconButton(onClick = { showQrBox = !showQrBox }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.QrCode,
+                                    contentDescription = "My QR",
+                                    tint = if (showQrBox) palette.primary else palette.muted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(onClick = { editingProfile = !editingProfile }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit profile", tint = palette.muted, modifier = Modifier.size(19.dp))
                             }
-                            IconButton(onClick = {
-                                if (chatState.active) {
-                                    engine.stop()
-                                    onToast("Radar paused (0% battery)")
-                                } else {
-                                    engine.start()
-                                    onToast("Local radar online")
-                                }
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    if (chatState.active) {
+                                        engine.stop()
+                                        onToast("Secret Chat offline — keys wiped")
+                                    } else {
+                                        engine.start()
+                                        onToast("Local radar online")
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
                                 Icon(
                                     if (chatState.active) Icons.Default.Wifi else Icons.Default.WifiOff,
                                     contentDescription = "Toggle radar",
@@ -276,22 +321,54 @@ fun SecretChatMobileScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(palette.bg)
                             .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                            .clickable(enabled = chatState.active && chatState.port > 0) {
+                                onCopyText("${chatState.localIp}:${chatState.port}", "Chat Address")
+                            }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (chatState.active) "Offline Radar ON" else "Radar OFF",
+                            if (chatState.active) "Offline Radar ON" else "Offline",
                             color = if (chatState.active) palette.primary else palette.muted,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            if (chatState.active && chatState.port > 0) "${chatState.localIp}:${chatState.port}" else "Paused",
-                            color = palette.text,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                if (chatState.active && chatState.port > 0) "${chatState.localIp}:${chatState.port}" else "Paused",
+                                color = palette.text,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp
+                            )
+                            if (chatState.active && chatState.port > 0) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = palette.muted, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                    }
+
+                    if (showQrBox && qrBitmap != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.bg)
+                                .border(1.dp, palette.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Image(
+                                bitmap = qrBitmap,
+                                contentDescription = "Secret Chat QR",
+                                modifier = Modifier.size(156.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                            Text(
+                                "Scan from another phone or paste ${chatState.localIp}:${chatState.port} on PC",
+                                color = palette.muted,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
 
                     if (editingProfile) {
@@ -477,7 +554,7 @@ fun SecretChatMobileScreen(
             }
         }
 
-        // Nearby Local-Range People Header + Manual IP
+        // Nearby Local-Range People Header + Scan QR + Manual IP
         item {
             Row(
                 Modifier.fillMaxWidth(),
@@ -491,13 +568,23 @@ fun SecretChatMobileScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp
                 )
-                Text(
-                    if (showManualIp) "Hide IP" else "+ Connect by IP",
-                    color = palette.primary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { showManualIp = !showManualIp }.padding(4.dp)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.clickable { onScanQr() }.padding(4.dp)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, null, tint = palette.primary, modifier = Modifier.size(14.dp))
+                        Text("Scan QR", color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        if (showManualIp) "Hide IP" else "+ By IP",
+                        color = palette.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { showManualIp = !showManualIp }.padding(4.dp)
+                    )
+                }
             }
         }
 
@@ -508,26 +595,20 @@ fun SecretChatMobileScreen(
                         OutlinedTextField(
                             value = manualAddr,
                             onValueChange = { manualAddr = it },
-                            label = { Text("IP:Port (e.g. 192.168.1.24:51234)") },
+                            label = { Text("IP:Port or MVCHAT:...") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
                             onClick = {
-                                val parts = manualAddr.trim().split(":")
-                                val port = parts.getOrNull(1)?.toIntOrNull()
-                                if (parts.size != 2 || port == null) {
-                                    onToast("Use IP:Port format")
-                                } else {
-                                    scope.launch {
-                                        try {
-                                            val peer = engine.discoverManualIp(parts[0], port)
-                                            manualAddr = ""
-                                            showManualIp = false
-                                            onToast("Found ${peer.displayName}")
-                                        } catch (e: Exception) {
-                                            onToast(e.message ?: "Peer unreachable")
-                                        }
+                                scope.launch {
+                                    try {
+                                        val peer = engine.discoverManualIp(manualAddr.trim())
+                                        manualAddr = ""
+                                        showManualIp = false
+                                        onToast("Found ${peer.displayName}")
+                                    } catch (e: Exception) {
+                                        onToast(e.message ?: "Peer unreachable")
                                     }
                                 }
                             },
@@ -545,14 +626,14 @@ fun SecretChatMobileScreen(
             item {
                 Surface(color = palette.elevated, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, palette.border)) {
                     Column(
-                        Modifier.fillMaxWidth().padding(20.dp),
+                        Modifier.fillMaxWidth().padding(18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Default.Security, contentDescription = null, tint = palette.primary, modifier = Modifier.size(28.dp))
                         Text("Scanning Same Wi-Fi / Hotspot", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(
-                            "Open Secret Chat on another MV PC or Android phone nearby to connect with Telegram-grade E2EE and QuickShare.",
+                            "Open Secret Chat on your PC or another MV phone nearby. If your router blocks local discovery, tap Scan QR above to connect in 1 second.",
                             color = palette.muted,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -617,18 +698,45 @@ private fun MobileSecretChatThread(
     palette: MvPalette,
     nowMs: Long,
     onBack: () -> Unit,
-    onSendText: (String) -> Unit,
-    onSendItems: (List<MvItem>) -> Unit,
+    onSendText: suspend (String) -> Unit,
+    onSendItems: suspend (List<MvItem>) -> Unit,
     onSaveShared: (String) -> Unit,
     onSetTtl: (Int) -> Unit,
-    onBurn: () -> Unit
+    onBurn: () -> Unit,
+    onToast: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var draft by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
     var showVaultPicker by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     val shareable = remember(manifest.items) { manifest.items.filter { it.deletedAt == null }.take(40) }
 
-    Column(Modifier.fillMaxSize()) {
+    // Auto-scroll smoothly whenever a new message arrives or is sent!
+    LaunchedEffect(session.messages.size) {
+        if (session.messages.isNotEmpty()) {
+            listState.animateScrollToItem(session.messages.size - 1)
+        }
+    }
+
+    fun submitDraft() {
+        val txt = draft.trim()
+        if (txt.isEmpty() || sending || session.status != "active") return
+        scope.launch {
+            sending = true
+            try {
+                onSendText(txt)
+                draft = ""
+            } catch (e: Exception) {
+                onToast(e.message ?: "Send failed")
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
         // Thread Security Header
         Surface(color = palette.panel, border = BorderStroke(1.dp, palette.border)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -654,7 +762,11 @@ private fun MobileSecretChatThread(
                         }
                     }
                     IconButton(onClick = onBurn, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.DeleteForever, contentDescription = "Burn chat", tint = palette.danger)
+                        Icon(
+                            Icons.Default.DeleteForever,
+                            contentDescription = if (session.status == "pending-outgoing") "Cancel invite" else "Burn chat",
+                            tint = palette.danger
+                        )
                     }
                 }
 
@@ -709,8 +821,9 @@ private fun MobileSecretChatThread(
             }
         }
 
-        // Messages List
+        // Messages List (Auto-scrolling!)
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -786,7 +899,7 @@ private fun MobileSecretChatThread(
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(
-                                    msg.sentAt.substringAfter("T").take(5),
+                                    formatLocalChatTime(msg.sentAt),
                                     color = palette.muted,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 10.sp
@@ -834,23 +947,32 @@ private fun MobileSecretChatThread(
                     Button(
                         onClick = {
                             val chosen = shareable.filter { selectedIds.contains(it.id) }
-                            if (chosen.isNotEmpty()) {
-                                onSendItems(chosen)
-                                selectedIds = emptySet()
-                                showVaultPicker = false
+                            if (chosen.isNotEmpty() && !sending) {
+                                scope.launch {
+                                    sending = true
+                                    try {
+                                        onSendItems(chosen)
+                                        selectedIds = emptySet()
+                                        showVaultPicker = false
+                                    } catch (e: Exception) {
+                                        onToast(e.message ?: "Share failed")
+                                    } finally {
+                                        sending = false
+                                    }
+                                }
                             }
                         },
-                        enabled = selectedIds.isNotEmpty(),
+                        enabled = selectedIds.isNotEmpty() && !sending,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black)
                     ) {
-                        Text("Send Encrypted (${selectedIds.size})", fontWeight = FontWeight.Bold)
+                        Text(if (sending) "Encrypting & Sending..." else "Send Encrypted (${selectedIds.size})", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Bottom Composer
+        // Bottom Composer with IME Send Action
         Surface(color = palette.panel, border = BorderStroke(1.dp, palette.border)) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -859,7 +981,7 @@ private fun MobileSecretChatThread(
             ) {
                 IconButton(
                     onClick = { showVaultPicker = !showVaultPicker },
-                    enabled = session.status == "active"
+                    enabled = session.status == "active" && !sending
                 ) {
                     Icon(
                         Icons.Default.AttachFile,
@@ -871,19 +993,15 @@ private fun MobileSecretChatThread(
                     value = draft,
                     onValueChange = { draft = it },
                     placeholder = { Text(if (session.status == "active") "Encrypted message..." else "Waiting...", fontSize = 13.sp) },
-                    enabled = session.status == "active",
+                    enabled = session.status == "active" && !sending,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitDraft() }),
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
-                    onClick = {
-                        val txt = draft.trim()
-                        if (txt.isNotEmpty()) {
-                            onSendText(txt)
-                            draft = ""
-                        }
-                    },
-                    enabled = session.status == "active" && draft.isNotBlank()
+                    onClick = { submitDraft() },
+                    enabled = session.status == "active" && draft.isNotBlank() && !sending
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = palette.primary)
                 }

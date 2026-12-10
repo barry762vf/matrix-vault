@@ -168,9 +168,11 @@ export interface MvElectronApi {
   onMvDropEvent(callback: (event: string, payload?: unknown) => void): () => void;
   mvChatStart(): Promise<MvChatState>;
   mvChatStop(): Promise<void>;
+  mvChatSetRadarVisible(visible: boolean): Promise<void>;
+  mvChatMarkRead(chatId: string): Promise<void>;
   mvChatGetState(): Promise<MvChatState>;
   mvChatUpdateProfile(patch: Partial<ChatProfile>): Promise<ChatProfile>;
-  mvChatDiscoverIp(args: { ip: string; port: number }): Promise<NearbyChatPeer>;
+  mvChatDiscoverIp(args: { ip: string; port?: number }): Promise<NearbyChatPeer>;
   mvChatStartWithPeer(peerId: string): Promise<ChatSessionSnapshot>;
   mvChatAccept(chatId: string): Promise<ChatSessionSnapshot>;
   mvChatDecline(chatId: string): Promise<void>;

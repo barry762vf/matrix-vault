@@ -100,6 +100,8 @@ const api: MvElectronApi = {
   },
   mvChatStart: () => ipcRenderer.invoke('mv:chatStart'),
   mvChatStop: () => ipcRenderer.invoke('mv:chatStop'),
+  mvChatSetRadarVisible: (visible) => ipcRenderer.invoke('mv:chatSetRadarVisible', visible),
+  mvChatMarkRead: (chatId) => ipcRenderer.invoke('mv:chatMarkRead', chatId),
   mvChatGetState: () => ipcRenderer.invoke('mv:chatGetState'),
   mvChatUpdateProfile: (patch) => ipcRenderer.invoke('mv:chatUpdateProfile', patch),
   mvChatDiscoverIp: (args) => ipcRenderer.invoke('mv:chatDiscoverIp', args),

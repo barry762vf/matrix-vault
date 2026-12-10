@@ -1002,6 +1002,50 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
       expect(chatA.getState().sessions).toHaveLength(0);
       expect(chatB.getState().sessions).toHaveLength(0);
       expect(stateA.port).toBeGreaterThan(0);
+
+      // 3. Regression test: Concurrent rapid sends + forged packet does NOT corrupt ratchet + Decline clears sender
+      const pending2 = await chatA.startChatWithPeer(discoveredB.profileId);
+      await chatB.acceptIncomingChat(pending2.chatId);
+
+      // Send 3 messages concurrently (must serialize via per-session sendQueue without 409)
+      await Promise.all([
+        chatA.sendTextMessage(pending2.chatId, 'Rapid #1'),
+        chatA.sendTextMessage(pending2.chatId, 'Rapid #2'),
+        chatA.sendTextMessage(pending2.chatId, 'Rapid #3'),
+      ]);
+      const textsB = chatB.getState().sessions[0].messages.map((m) => m.text);
+      expect(textsB).toEqual(['Rapid #1', 'Rapid #2', 'Rapid #3']);
+
+      // Send a tampered/forged packet to B (seq=3) -> must be rejected AND NOT corrupt B's recvChainKey!
+      const forgedRes = await fetch(`http://127.0.0.1:${stateB.port}/mv-chat/msg`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          protocol: 'MV-CHAT-1',
+          chatId: pending2.chatId,
+          senderId: chatA.getState().profile!.profileId,
+          seq: 3,
+          nonceBase64: crypto.randomBytes(12).toString('base64'),
+          tagBase64: crypto.randomBytes(16).toString('base64'),
+          ciphertextBase64: Buffer.from('corrupt').toString('base64'),
+        }),
+      });
+      expect(forgedRes.status).toBe(403);
+
+      // Legitimate next message (seq=3) MUST STILL decrypt cleanly after the forged attempt!
+      await chatA.sendTextMessage(pending2.chatId, 'Still works after forged packet!');
+      expect(
+        chatB.getState().sessions[0].messages.some((m) => m.text === 'Still works after forged packet!')
+      ).toBe(true);
+
+      await chatA.burnChat(pending2.chatId);
+
+      // 4. Regression test: Decline notifies sender immediately
+      const pending3 = await chatA.startChatWithPeer(discoveredB.profileId);
+      expect(chatA.getState().sessions).toHaveLength(1);
+      chatB.declineChat(pending3.chatId);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(chatA.getState().sessions).toHaveLength(0);
     } finally {
       chatA.stop();
       chatB.stop();

@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.7.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-v1.7.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.7.1.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v1.7.1_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.7.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-v1.7.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.7.1.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v1.7.1_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,13 +34,13 @@
 
 ---
 
-## Direct Downloads (v1.7.0)
+## Direct Downloads (v1.7.1)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (Installer)** | `MV-Setup-1.7.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.7.0.exe) | Offline MV Secret Chat (E2EE + QuickShare) · IQD Default Money & Debt · Lower Backend RAM · CRT Section Sweep · Passwords Fix + Error Boundary |
-| **Windows 10 / 11 (Portable)** | `MV-Portable-1.7.0-win-x64.zip` | [**Direct Download (.zip)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Portable-1.7.0-win-x64.zip) | No installer needed — unzip and run `MV.exe` directly |
-| **Android (8.0+)** | `MV-Mobile-1.7.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.7.0.apk) | Offline MV Secret Chat (Phone ↔ Phone & Phone ↔ PC) · Cleaner Phone Sizing & 5-Tab Menus · IQD Money Quick Chips · 0% Idle Battery Radar |
+| **Windows 10 / 11 (Installer)** | `MV-Setup-1.7.1.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-1.7.1.exe) | Hardened Offline MV Secret Chat (Firewall-Proof Pull + Quick Connect QR + Ratchet & Concurrency Fixes) · IQD Money & Debt · Lower RAM |
+| **Windows 10 / 11 (Portable)** | `MV-Portable-1.7.1-win-x64.zip` | [**Direct Download (.zip)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Portable-1.7.1-win-x64.zip) | No installer needed — unzip and run `MV.exe` directly |
+| **Android (8.0+)** | `MV-Mobile-1.7.1.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-1.7.1.apk) | Hardened Offline MV Secret Chat (MulticastLock Radar + Auto-Scroll + IME Send + QR Scan Connect + Unread Badges) · Cleaner 5-Tab Layout |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally · See [CODE_SIGNING.md](./CODE_SIGNING.md) |
 
 <details>
@@ -48,8 +48,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-1.7.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-1.7.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-1.7.1.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-1.7.1.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>

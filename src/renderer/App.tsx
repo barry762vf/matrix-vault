@@ -227,6 +227,14 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [bulkTagModal, setBulkTagModal] = useState<{ itemIds: string[]; tag: string } | null>(null);
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+
+  useEffect(() => {
+    const unsub = window.mvApi.onMvChatUpdate((st) => {
+      setChatUnreadCount(st.totalUnread || 0);
+    });
+    return unsub;
+  }, []);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -1757,7 +1765,7 @@ export const App: React.FC = () => {
                     { id: 'finance' as const, label: 'Money & Debt', icon: <Coins size={15} />, count: stats.finance },
                     { id: 'people' as const, label: 'People', icon: <Users size={15} />, count: stats.people },
                     { id: 'notes' as const, label: 'Notes', icon: <StickyNote size={15} />, count: stats.notes },
-                    { id: 'chat' as const, label: 'Secret Chat', icon: <MessageSquare size={15} /> },
+                    { id: 'chat' as const, label: 'Secret Chat', icon: <MessageSquare size={15} />, count: chatUnreadCount },
                     { id: 'graph' as const, label: 'Intel Map', icon: <Network size={15} /> },
                   ].map((item) => {
                     const active = nav.type === item.id;

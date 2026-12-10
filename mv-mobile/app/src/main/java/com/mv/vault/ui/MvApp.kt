@@ -153,6 +153,7 @@ fun MvMobileApp(
 
     val appContext = LocalContext.current
     val chatEngine = remember(appContext, repo) { MvChatEngine(appContext, repo) }
+    val liveChatState by chatEngine.state.collectAsState()
     val uiPrefs = remember(appContext) { appContext.getSharedPreferences("mv_ui_prefs", Context.MODE_PRIVATE) }
     var autoCheckUpdates by remember { mutableStateOf(uiPrefs.getBoolean("auto_check_updates", true)) }
     var updateNotificationsEnabled by remember { mutableStateOf(uiPrefs.getBoolean("update_notifications_enabled", true)) }
@@ -680,7 +681,21 @@ fun MvMobileApp(
                                         NavigationBarItem(
                                             selected = isSelected,
                                             onClick = { activeTab = t; activeFolderId = null; starredOnly = false },
-                                            icon = { Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(21.dp)) },
+                                            icon = {
+                                                if (t == MvTab.CHAT && liveChatState.totalUnread > 0) {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            Badge(containerColor = palette.primary, contentColor = Color(0xFF04120A)) {
+                                                                Text(liveChatState.totalUnread.toString(), fontSize = 9.sp)
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(21.dp))
+                                                    }
+                                                } else {
+                                                    Icon(tabIcon(t), contentDescription = t.label, modifier = Modifier.size(21.dp))
+                                                }
+                                            },
                                             label = {
                                                 Text(
                                                     if (t == MvTab.OVERVIEW) "Vault" else t.label,
@@ -818,6 +833,14 @@ fun MvMobileApp(
                                         manifest = currentManifest,
                                         palette = palette,
                                         onManifestUpdated = { updated -> persist(updated) },
+                                        onScanQr = {
+                                            if (hasCameraPermission) showQrScanner = true
+                                            else onRequestCameraPermission()
+                                        },
+                                        onCopyText = { txt, lbl ->
+                                            onCopySensitive(txt, lbl)
+                                            showToast("Copied $lbl")
+                                        },
                                         onToast = { msg -> showToast(msg) }
                                     )
                                     MvTab.PEOPLE -> PeopleWorkspaceMobile(
@@ -1028,9 +1051,22 @@ fun MvMobileApp(
                     accentColor = palette.primary,
                     onQrDetected = { raw ->
                         showQrScanner = false
-                        val parsed = MvDropEngine.parseQrPayload(raw)
+                        val trimmed = raw.trim()
+                        if (trimmed.uppercase().startsWith("MVCHAT:")) {
+                            activeTab = MvTab.CHAT
+                            scope.launch {
+                                try {
+                                    val peer = chatEngine.discoverManualIp(trimmed)
+                                    showToast("Found ${peer.displayName} — tap Chat to connect")
+                                } catch (e: Exception) {
+                                    showToast(e.message ?: "Could not reach Secret Chat peer")
+                                }
+                            }
+                            return@MatrixQrScannerOverlay
+                        }
+                        val parsed = MvDropEngine.parseQrPayload(trimmed)
                         if (parsed == null) {
-                            showToast("Invalid MV Drop QR Code")
+                            showToast("Invalid MV QR Code")
                         } else if (!parsed.embeddedCode.isNullOrBlank()) {
                             activeTab = MvTab.DROP
                             executeQrAutoSync(parsed, parsed.embeddedCode)

@@ -98,12 +98,18 @@ object MvChatCrypto {
     fun deriveInitialChainKey(rootKey: ByteArray, senderProfileId: String): ByteArray =
         hmacSha256(rootKey, "CHAIN:$senderProfileId".toByteArray(Charsets.UTF_8))
 
-    /** Advances symmetric ratchet by 1 step and zeroes previous chainKey in RAM */
-    fun advanceRatchet(currentChainKey: ByteArray, seq: Int): RatchetStep {
+    /** Non-destructive ratchet step: caller MUST zero old chainKey after commit! */
+    fun deriveRatchetStep(currentChainKey: ByteArray, seq: Int): RatchetStep {
         val msgKey = hmacSha256(currentChainKey, "MSG:$seq".toByteArray(Charsets.UTF_8))
         val nextChainKey = hmacSha256(currentChainKey, "NEXT:$seq".toByteArray(Charsets.UTF_8))
-        currentChainKey.fill(0)
         return RatchetStep(msgKey, nextChainKey)
+    }
+
+    /** Advances symmetric ratchet by 1 step and zeroes previous chainKey in RAM */
+    fun advanceRatchet(currentChainKey: ByteArray, seq: Int): RatchetStep {
+        val step = deriveRatchetStep(currentChainKey, seq)
+        currentChainKey.fill(0)
+        return step
     }
 
     fun encryptPacket(
