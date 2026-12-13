@@ -53,14 +53,26 @@ export interface ChatUiMessage {
   chatId: string;
   senderId: string;
   fromMe: boolean;
-  kind: 'text' | 'vault-share';
+  kind: 'text' | 'vault-share' | 'voice' | 'photo';
   text?: string;
   sentAt: string;
   expiresAtMs?: number | null;
+  deliveryStatus?: 'sent' | 'delivered' | 'read';
   vaultShareMeta?: {
     itemCount: number;
     titles: string[];
     saved?: boolean;
+  };
+  voiceMeta?: {
+    dataUrl: string;
+    durationSec: number;
+  };
+  photoMeta?: {
+    mimeType: string;
+    caption?: string;
+    viewOnce: boolean;
+    consumed?: boolean;
+    dataUrl?: string;
   };
 }
 
@@ -82,6 +94,8 @@ export interface ChatSessionSnapshot {
   identiconHex: string;
   defaultTtlSec: number;
   unreadCount: number;
+  peerTyping: boolean;
+  verifiedContact: boolean;
   messages: ChatUiMessage[];
 }
 
@@ -107,8 +121,11 @@ interface InternalChatSession {
   identiconHex: string;
   defaultTtlSec: number;
   unreadCount: number;
+  peerTypingUntilMs: number;
+  lastTypingSentMs: number;
   messages: ChatUiMessage[];
   pendingVaultShares: Map<string, MvChatVaultSharePayload>;
+  pendingViewOncePhotos: Map<string, string>;
   sendQueue: Promise<void>;
   recvQueue: Promise<void>;
 }
@@ -189,6 +206,18 @@ export class MvChatServer {
   private httpServer: http.Server | null = null;
   private udpSocket: dgram.Socket | null = null;
   private btProcess: ChildProcess | null = null;
+  private btDaemonProc: ChildProcess | null = null;
+  private btDaemonReady = false;
+  private btDaemonBuf = '';
+  private btDaemonSeq = 0;
+  private btDaemonPending = new Map<
+    string,
+    {
+      resolve: (v: { status: number; body: Buffer }) => void;
+      reject: (e: Error) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
   private beaconTimer: NodeJS.Timeout | null = null;
   private pruneTimer: NodeJS.Timeout | null = null;
   private pullTimer: NodeJS.Timeout | null = null;
@@ -272,6 +301,7 @@ export class MvChatServer {
     connectCode: string;
     qrDataUrl: string;
     totalUnread: number;
+    verifiedPeerIds: string[];
     lastNotice: { id: number; text: string } | null;
     profile: ChatProfile | null;
     nearbyPeers: NearbyChatPeer[];
@@ -289,8 +319,12 @@ export class MvChatServer {
         ? `MVCHAT:${localIp}:${this.port}:${this.btMac}`
         : '';
     let totalUnread = 0;
+    const verifiedMap = this.vaultManager.isUnlocked()
+      ? this.vaultManager.getManifest().settings.verifiedChatPeers || {}
+      : {};
     const sessionSnapshots = Array.from(this.sessions.values()).map((s) => {
       totalUnread += s.unreadCount + (s.status === 'pending-incoming' ? 1 : 0);
+      const rec = verifiedMap[s.peer.profileId];
       return {
         chatId: s.chatId,
         status: s.status,
@@ -299,6 +333,8 @@ export class MvChatServer {
         identiconHex: s.identiconHex,
         defaultTtlSec: s.defaultTtlSec,
         unreadCount: s.unreadCount,
+        peerTyping: s.peerTypingUntilMs > now,
+        verifiedContact: Boolean(rec && (!s.safetyCode || rec.safetyCode === s.safetyCode || s.safetyCode === 'WAITING' || s.safetyCode === 'PENDING')),
         messages: s.messages,
       };
     });
@@ -315,6 +351,7 @@ export class MvChatServer {
       connectCode,
       qrDataUrl: this.qrDataUrl,
       totalUnread,
+      verifiedPeerIds: Object.keys(verifiedMap),
       lastNotice: this.lastNotice,
       profile,
       nearbyPeers: Array.from(this.nearbyPeers.values()).sort((a, b) => {
@@ -339,10 +376,42 @@ export class MvChatServer {
 
   public markChatRead(chatId: string): void {
     const sess = this.sessions.get(chatId);
-    if (sess && sess.unreadCount > 0) {
+    if (!sess) return;
+    const hadUnread = sess.unreadCount > 0;
+    if (hadUnread) {
       sess.unreadCount = 0;
       this.onUpdate();
     }
+    const lastPeerMsg = [...sess.messages].reverse().find((m) => !m.fromMe);
+    if (hadUnread && lastPeerMsg && sess.status === 'active' && sess.sendChainKey) {
+      void this.sendControlPacket(chatId, {
+        msgId: crypto.randomBytes(6).toString('hex'),
+        kind: 'read-ack',
+        readUpToMsgId: lastPeerMsg.msgId,
+        sentAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  public async setVerifiedContact(
+    peerId: string,
+    displayName: string,
+    safetyCode: string,
+    verified: boolean
+  ): Promise<void> {
+    if (!this.vaultManager.isUnlocked()) return;
+    const manifest = this.vaultManager.getManifest();
+    const map = { ...(manifest.settings.verifiedChatPeers || {}) };
+    if (verified) {
+      map[peerId] = { displayName, safetyCode, verifiedAt: new Date().toISOString() };
+      this.pushNotice(`Verified contact ${displayName} (${safetyCode})`);
+    } else {
+      delete map[peerId];
+      this.pushNotice(`Removed verification for ${displayName}`);
+    }
+    manifest.settings.verifiedChatPeers = map;
+    await this.vaultManager.saveManifest(manifest);
+    this.onUpdate();
   }
 
   private async refreshQr(): Promise<void> {
@@ -426,16 +495,152 @@ export class MvChatServer {
     });
   }
 
-  /** Execute an outbound Bluetooth RFCOMM RPC call to a peer's MAC address */
-  private callBluetoothPeer(
+  /** Starts persistent `mv-bt-bridge.exe --daemon` for zero-spawn Bluetooth RPC & scans! */
+  private async ensureBluetoothDaemon(): Promise<boolean> {
+    if (this.btDaemonProc && this.btDaemonReady) return true;
+    const exe = resolveBtBridgeExe();
+    if (!exe) return false;
+    if (this.btDaemonProc) {
+      try {
+        this.btDaemonProc.kill();
+      } catch {}
+      this.btDaemonProc = null;
+      this.btDaemonReady = false;
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
+      const timer = setTimeout(() => done(false), 2000);
+      try {
+        const proc = spawn(exe, ['--daemon'], {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'ignore'],
+        });
+        this.btDaemonProc = proc;
+        this.btDaemonBuf = '';
+        proc.stdout?.on('data', (chunk: Buffer) => {
+          this.btDaemonBuf += chunk.toString('utf8');
+          let nl = this.btDaemonBuf.indexOf('\n');
+          while (nl >= 0) {
+            const line = this.btDaemonBuf.slice(0, nl).trim();
+            this.btDaemonBuf = this.btDaemonBuf.slice(nl + 1);
+            if (!this.btDaemonReady && line.startsWith('{')) {
+              try {
+                const info = JSON.parse(line);
+                this.btDaemonReady = Boolean(info.ready);
+                clearTimeout(timer);
+                done(this.btDaemonReady);
+              } catch {
+                clearTimeout(timer);
+                done(false);
+              }
+            } else if (line.startsWith('RESP ') || line.startsWith('ERR ')) {
+              const firstSp = line.indexOf(' ');
+              const secondSp = line.indexOf(' ', firstSp + 1);
+              if (secondSp > firstSp) {
+                const kind = line.slice(0, firstSp);
+                const reqId = line.slice(firstSp + 1, secondSp);
+                const rest = line.slice(secondSp + 1);
+                const pending = this.btDaemonPending.get(reqId);
+                if (pending) {
+                  this.btDaemonPending.delete(reqId);
+                  clearTimeout(pending.timer);
+                  if (kind === 'ERR') {
+                    pending.reject(new Error(rest || 'Bluetooth RPC error'));
+                  } else {
+                    const thirdSp = rest.indexOf(' ');
+                    const status = Number(thirdSp >= 0 ? rest.slice(0, thirdSp) : rest) || 500;
+                    const b64 = thirdSp >= 0 ? rest.slice(thirdSp + 1) : '';
+                    pending.resolve({ status, body: b64 ? Buffer.from(b64, 'base64') : Buffer.alloc(0) });
+                  }
+                }
+              }
+            }
+            nl = this.btDaemonBuf.indexOf('\n');
+          }
+        });
+        proc.on('exit', () => {
+          if (this.btDaemonProc === proc) {
+            this.btDaemonProc = null;
+            this.btDaemonReady = false;
+            for (const [id, p] of this.btDaemonPending) {
+              clearTimeout(p.timer);
+              p.reject(new Error('Bluetooth daemon exited'));
+              this.btDaemonPending.delete(id);
+            }
+          }
+          clearTimeout(timer);
+          done(false);
+        });
+        proc.on('error', () => {
+          clearTimeout(timer);
+          done(false);
+        });
+      } catch {
+        clearTimeout(timer);
+        done(false);
+      }
+    });
+  }
+
+  private sendDaemonCommand(
+    cmdLine: string,
+    reqId: string,
+    timeoutMs: number
+  ): Promise<{ status: number; body: Buffer }> {
+    return new Promise((resolve, reject) => {
+      if (!this.btDaemonProc || !this.btDaemonReady || !this.btDaemonProc.stdin?.writable) {
+        reject(new Error('Bluetooth daemon unavailable'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.btDaemonPending.delete(reqId);
+        reject(new Error('Bluetooth request timed out'));
+      }, timeoutMs + 2500);
+      this.btDaemonPending.set(reqId, { resolve, reject, timer });
+      try {
+        this.btDaemonProc.stdin.write(`${cmdLine}\n`, 'utf8');
+      } catch (err) {
+        clearTimeout(timer);
+        this.btDaemonPending.delete(reqId);
+        reject(err instanceof Error ? err : new Error('Bluetooth daemon write failed'));
+      }
+    });
+  }
+
+  /** Execute an outbound Bluetooth RFCOMM RPC call via persistent daemon (zero spawn overhead!) */
+  private async callBluetoothPeer(
     btMac: string,
     method: 'GET' | 'POST',
     endpoint: string,
     body?: unknown,
     timeoutMs = 5000
   ): Promise<{ status: number; json: any }> {
+    if (await this.ensureBluetoothDaemon()) {
+      const reqId = `c${++this.btDaemonSeq}`;
+      const bodyB64 =
+        body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8').toString('base64') : '-';
+      const { status, body: rawBuf } = await this.sendDaemonCommand(
+        `CALL ${reqId} ${btMac} ${method} ${endpoint} ${timeoutMs} ${bodyB64}`,
+        reqId,
+        timeoutMs
+      );
+      const rawText = rawBuf.toString('utf8').trim();
+      let json: any = {};
+      try {
+        json = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        json = {};
+      }
+      return { status, json };
+    }
     const exe = resolveBtBridgeExe();
-    if (!exe) return Promise.reject(new Error('Bluetooth bridge unavailable'));
+    if (!exe) throw new Error('Bluetooth bridge unavailable');
     return new Promise((resolve, reject) => {
       const proc = spawn(exe, ['--call', btMac, method, endpoint, String(timeoutMs)], {
         windowsHide: true,
@@ -536,33 +741,49 @@ export class MvChatServer {
     this.onUpdate();
 
     try {
-      const devices = await new Promise<RawBluetoothDevice[]>((resolve) => {
-        const args = deepInquiry ? ['--scan', '--inquiry'] : ['--scan'];
-        const proc = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-        let out = '';
-        const timer = setTimeout(() => {
-          try {
-            proc.kill();
-          } catch {}
-          resolve([]);
-        }, deepInquiry ? 12_000 : 5000);
-        proc.stdout?.on('data', (c: Buffer) => {
-          out += c.toString('utf8');
-        });
-        proc.on('close', () => {
-          clearTimeout(timer);
-          try {
-            const parsed = JSON.parse(out.trim());
-            resolve(Array.isArray(parsed) ? parsed : []);
-          } catch {
+      let devices: RawBluetoothDevice[] = [];
+      if (await this.ensureBluetoothDaemon()) {
+        try {
+          const reqId = `s${++this.btDaemonSeq}`;
+          const { body } = await this.sendDaemonCommand(
+            `SCAN ${reqId} ${deepInquiry ? '1' : '0'}`,
+            reqId,
+            deepInquiry ? 12_000 : 5000
+          );
+          const parsed = JSON.parse(body.toString('utf8').trim());
+          if (Array.isArray(parsed)) devices = parsed;
+        } catch {
+          devices = [];
+        }
+      } else {
+        devices = await new Promise<RawBluetoothDevice[]>((resolve) => {
+          const args = deepInquiry ? ['--scan', '--inquiry'] : ['--scan'];
+          const proc = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+          let out = '';
+          const timer = setTimeout(() => {
+            try {
+              proc.kill();
+            } catch {}
             resolve([]);
-          }
+          }, deepInquiry ? 12_000 : 5000);
+          proc.stdout?.on('data', (c: Buffer) => {
+            out += c.toString('utf8');
+          });
+          proc.on('close', () => {
+            clearTimeout(timer);
+            try {
+              const parsed = JSON.parse(out.trim());
+              resolve(Array.isArray(parsed) ? parsed : []);
+            } catch {
+              resolve([]);
+            }
+          });
+          proc.on('error', () => {
+            clearTimeout(timer);
+            resolve([]);
+          });
         });
-        proc.on('error', () => {
-          clearTimeout(timer);
-          resolve([]);
-        });
-      });
+      }
 
       this.btDevices = devices.filter((d) => d.mac && d.mac.toUpperCase() !== this.btMac);
       this.onUpdate();
@@ -847,7 +1068,7 @@ export class MvChatServer {
       deviceType: senderDeviceType === 'android' ? 'android' : 'pc',
       transport: isBt || Boolean(resolvedBtMac) ? 'bluetooth' : 'wifi',
       btMac: resolvedBtMac || undefined,
-      ip: remoteIp !== '127.0.0.1' ? remoteIp : knownPeer?.ip || '',
+      ip: !btMacHeader ? remoteIp : knownPeer?.ip || '',
       port: resolvedPort,
     };
     this.sessions.set(String(chatId), {
@@ -865,8 +1086,11 @@ export class MvChatServer {
       identiconHex: '',
       defaultTtlSec: 0,
       unreadCount: 0,
+      peerTypingUntilMs: 0,
+      lastTypingSentMs: 0,
       messages: [],
       pendingVaultShares: new Map(),
+      pendingViewOncePhotos: new Map(),
       sendQueue: Promise.resolve(),
       recvQueue: Promise.resolve(),
     });
@@ -960,13 +1184,45 @@ export class MvChatServer {
         return { status: 200, payload: { ok: true, burned: true } };
       }
 
+      if (plain.kind === 'typing') {
+        sess.peerTypingUntilMs = plain.typing !== false ? Date.now() + 4500 : 0;
+        this.onUpdate();
+        return { status: 200, payload: { ok: true } };
+      }
+
+      if (plain.kind === 'read-ack') {
+        let changed = false;
+        sess.messages = sess.messages.map((m) => {
+          if (m.fromMe && m.deliveryStatus !== 'read') {
+            changed = true;
+            return { ...m, deliveryStatus: 'read' as const };
+          }
+          return m;
+        });
+        if (changed) this.onUpdate();
+        return { status: 200, payload: { ok: true } };
+      }
+
+      // Clear typing indicator once peer sends an actual message
+      sess.peerTypingUntilMs = 0;
+
       const ttl = plain.ttlSec && plain.ttlSec > 0 ? plain.ttlSec : 0;
+      const msgId = plain.msgId || crypto.randomBytes(6).toString('hex');
+      const uiKind: ChatUiMessage['kind'] =
+        plain.kind === 'vault-share'
+          ? 'vault-share'
+          : plain.kind === 'voice'
+            ? 'voice'
+            : plain.kind === 'photo'
+              ? 'photo'
+              : 'text';
+
       const uiMsg: ChatUiMessage = {
-        msgId: plain.msgId || crypto.randomBytes(6).toString('hex'),
+        msgId,
         chatId: sess.chatId,
         senderId: packet.senderId,
         fromMe: false,
-        kind: plain.kind === 'vault-share' ? 'vault-share' : 'text',
+        kind: uiKind,
         text: plain.text,
         sentAt: plain.sentAt || new Date().toISOString(),
         expiresAtMs: ttl > 0 ? Date.now() + ttl * 1000 : null,
@@ -981,8 +1237,49 @@ export class MvChatServer {
         };
       }
 
+      if (plain.kind === 'voice' && plain.voice?.audioBase64) {
+        const mime = plain.voice.mimeType || 'audio/webm';
+        uiMsg.voiceMeta = {
+          dataUrl: `data:${mime};base64,${plain.voice.audioBase64}`,
+          durationSec: Math.max(1, Math.round(plain.voice.durationSec || 1)),
+        };
+      }
+
+      if (plain.kind === 'photo' && plain.photo?.photoBase64) {
+        const mime = plain.photo.mimeType || 'image/jpeg';
+        const dataUrl = `data:${mime};base64,${plain.photo.photoBase64}`;
+        const viewOnce = Boolean(plain.photo.viewOnce);
+        if (viewOnce) {
+          sess.pendingViewOncePhotos.set(uiMsg.msgId, dataUrl);
+          uiMsg.photoMeta = {
+            mimeType: mime,
+            caption: plain.photo.caption,
+            viewOnce: true,
+            consumed: false,
+          };
+        } else {
+          uiMsg.photoMeta = {
+            mimeType: mime,
+            caption: plain.photo.caption,
+            viewOnce: false,
+            consumed: false,
+            dataUrl,
+          };
+        }
+      }
+
       sess.messages = [...sess.messages, uiMsg].slice(-120);
-      if (!this.radarVisible) sess.unreadCount += 1;
+      if (!this.radarVisible) {
+        sess.unreadCount += 1;
+      } else {
+        // User is viewing Secret Chat — send encrypted read receipt
+        void this.sendControlPacket(sess.chatId, {
+          msgId: crypto.randomBytes(6).toString('hex'),
+          kind: 'read-ack',
+          readUpToMsgId: uiMsg.msgId,
+          sentAt: new Date().toISOString(),
+        });
+      }
       this.onUpdate();
       return { status: 200, payload: { ok: true } };
     });
@@ -1216,8 +1513,11 @@ export class MvChatServer {
       identiconHex: '',
       defaultTtlSec: 0,
       unreadCount: 0,
+      peerTypingUntilMs: 0,
+      lastTypingSentMs: 0,
       messages: [],
       pendingVaultShares: new Map(),
+      pendingViewOncePhotos: new Map(),
       sendQueue: Promise.resolve(),
       recvQueue: Promise.resolve(),
     };
@@ -1323,8 +1623,9 @@ export class MvChatServer {
         sentAt,
       });
 
+      let via: 'bluetooth' | 'wifi' | 'queued';
       try {
-        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 5500, true);
+        via = await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 5500, true);
       } catch (err) {
         nextChainKey.fill(0);
         throw err;
@@ -1343,6 +1644,7 @@ export class MvChatServer {
           kind: 'text' as const,
           text: clean,
           sentAt,
+          deliveryStatus: via === 'queued' ? ('sent' as const) : ('delivered' as const),
           expiresAtMs: effectiveTtl > 0 ? Date.now() + effectiveTtl * 1000 : null,
         },
       ].slice(-120);
@@ -1350,6 +1652,194 @@ export class MvChatServer {
     });
     sess.sendQueue = op.catch(() => undefined);
     return op;
+  }
+
+  private sendControlPacket(chatId: string, payload: MvChatPlainMessage): Promise<void> {
+    const sess = this.sessions.get(chatId);
+    if (!sess || sess.status !== 'active' || !sess.sendChainKey) return Promise.resolve();
+    const op = sess.sendQueue.then(async () => {
+      if (!sess.sendChainKey || sess.status !== 'active') return;
+      const me = this.ensureProfile();
+      const seq = sess.sendSeq;
+      const { msgKey, nextChainKey } = deriveChatRatchetStep(sess.sendChainKey, seq);
+      const packet = encryptChatPacket(msgKey, sess.chatId, me.profileId, seq, payload);
+      try {
+        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 2500, false);
+        sess.sendChainKey.fill(0);
+        sess.sendChainKey = nextChainKey;
+        sess.sendSeq += 1;
+      } catch {
+        nextChainKey.fill(0);
+      }
+    });
+    sess.sendQueue = op.catch(() => undefined);
+    return op;
+  }
+
+  public sendTyping(chatId: string): void {
+    const sess = this.sessions.get(chatId);
+    if (!sess || sess.status !== 'active') return;
+    const now = Date.now();
+    if (now - sess.lastTypingSentMs < 2600) return;
+    sess.lastTypingSentMs = now;
+    void this.sendControlPacket(chatId, {
+      msgId: crypto.randomBytes(6).toString('hex'),
+      kind: 'typing',
+      typing: true,
+      sentAt: new Date().toISOString(),
+    });
+  }
+
+  public sendVoiceNote(
+    chatId: string,
+    audioBase64: string,
+    mimeType: string,
+    durationSec: number
+  ): Promise<void> {
+    const sess = this.sessions.get(chatId);
+    if (!sess || sess.status !== 'active' || !sess.sendChainKey) {
+      return Promise.reject(new Error('Secret chat is not active'));
+    }
+    if (!audioBase64 || audioBase64.length > 16 * 1024 * 1024) {
+      return Promise.reject(new Error('Voice note is empty or exceeds 12 MB limit'));
+    }
+    const op = sess.sendQueue.then(async () => {
+      if (!sess.sendChainKey || sess.status !== 'active') throw new Error('Chat inactive');
+      const me = this.ensureProfile();
+      const effectiveTtl = sess.defaultTtlSec;
+      const msgId = crypto.randomBytes(6).toString('hex');
+      const sentAt = new Date().toISOString();
+      const seq = sess.sendSeq;
+      const cleanMime = mimeType || 'audio/webm';
+      const dur = Math.max(1, Math.round(durationSec || 1));
+
+      const { msgKey, nextChainKey } = deriveChatRatchetStep(sess.sendChainKey, seq);
+      const packet = encryptChatPacket(msgKey, sess.chatId, me.profileId, seq, {
+        msgId,
+        kind: 'voice',
+        text: `Encrypted Voice Note (${dur}s)`,
+        ttlSec: effectiveTtl,
+        sentAt,
+        voice: { audioBase64, mimeType: cleanMime, durationSec: dur },
+      });
+
+      let via: 'bluetooth' | 'wifi' | 'queued';
+      try {
+        via = await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 20_000, true);
+      } catch (err) {
+        nextChainKey.fill(0);
+        throw err;
+      }
+
+      sess.sendChainKey.fill(0);
+      sess.sendChainKey = nextChainKey;
+      sess.sendSeq += 1;
+      sess.messages = [
+        ...sess.messages,
+        {
+          msgId,
+          chatId: sess.chatId,
+          senderId: me.profileId,
+          fromMe: true,
+          kind: 'voice' as const,
+          text: `Voice Note (${dur}s)`,
+          sentAt,
+          deliveryStatus: via === 'queued' ? ('sent' as const) : ('delivered' as const),
+          expiresAtMs: effectiveTtl > 0 ? Date.now() + effectiveTtl * 1000 : null,
+          voiceMeta: { dataUrl: `data:${cleanMime};base64,${audioBase64}`, durationSec: dur },
+        },
+      ].slice(-120);
+      this.onUpdate();
+    });
+    sess.sendQueue = op.catch(() => undefined);
+    return op;
+  }
+
+  public sendPhoto(
+    chatId: string,
+    photoBase64: string,
+    mimeType: string,
+    caption: string | undefined,
+    viewOnce: boolean
+  ): Promise<void> {
+    const sess = this.sessions.get(chatId);
+    if (!sess || sess.status !== 'active' || !sess.sendChainKey) {
+      return Promise.reject(new Error('Secret chat is not active'));
+    }
+    if (!photoBase64 || photoBase64.length > 24 * 1024 * 1024) {
+      return Promise.reject(new Error('Photo is empty or exceeds 18 MB limit'));
+    }
+    const op = sess.sendQueue.then(async () => {
+      if (!sess.sendChainKey || sess.status !== 'active') throw new Error('Chat inactive');
+      const me = this.ensureProfile();
+      const effectiveTtl = sess.defaultTtlSec;
+      const msgId = crypto.randomBytes(6).toString('hex');
+      const sentAt = new Date().toISOString();
+      const seq = sess.sendSeq;
+      const cleanMime = mimeType || 'image/jpeg';
+
+      const { msgKey, nextChainKey } = deriveChatRatchetStep(sess.sendChainKey, seq);
+      const packet = encryptChatPacket(msgKey, sess.chatId, me.profileId, seq, {
+        msgId,
+        kind: 'photo',
+        text: viewOnce ? 'View-Once Encrypted Photo' : caption || 'Encrypted Photo',
+        ttlSec: effectiveTtl,
+        sentAt,
+        photo: { photoBase64, mimeType: cleanMime, caption, viewOnce },
+      });
+
+      let via: 'bluetooth' | 'wifi' | 'queued';
+      try {
+        via = await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 25_000, true);
+      } catch (err) {
+        nextChainKey.fill(0);
+        throw err;
+      }
+
+      sess.sendChainKey.fill(0);
+      sess.sendChainKey = nextChainKey;
+      sess.sendSeq += 1;
+      sess.messages = [
+        ...sess.messages,
+        {
+          msgId,
+          chatId: sess.chatId,
+          senderId: me.profileId,
+          fromMe: true,
+          kind: 'photo' as const,
+          text: viewOnce ? 'View-Once Photo' : caption || 'Photo',
+          sentAt,
+          deliveryStatus: via === 'queued' ? ('sent' as const) : ('delivered' as const),
+          expiresAtMs: effectiveTtl > 0 ? Date.now() + effectiveTtl * 1000 : null,
+          photoMeta: {
+            mimeType: cleanMime,
+            caption,
+            viewOnce,
+            consumed: false,
+            dataUrl: viewOnce ? undefined : `data:${cleanMime};base64,${photoBase64}`,
+          },
+        },
+      ].slice(-120);
+      this.onUpdate();
+    });
+    sess.sendQueue = op.catch(() => undefined);
+    return op;
+  }
+
+  /** Returns a View-Once photo dataUrl ONCE, then immediately destroys it from RAM! */
+  public revealViewOncePhoto(chatId: string, msgId: string): { dataUrl: string } | null {
+    const sess = this.sessions.get(chatId);
+    if (!sess) return null;
+    const dataUrl = sess.pendingViewOncePhotos.get(msgId);
+    if (!dataUrl) return null;
+    sess.pendingViewOncePhotos.delete(msgId);
+    sess.messages = sess.messages.map((m) =>
+      m.msgId === msgId && m.photoMeta
+        ? { ...m, photoMeta: { ...m.photoMeta, consumed: true, dataUrl: undefined } }
+        : m
+    );
+    this.onUpdate();
+    return { dataUrl };
   }
 
   public sendVaultItems(chatId: string, itemIds: string[]): Promise<void> {
@@ -1397,8 +1887,9 @@ export class MvChatServer {
         vaultShare: { folders: [], items, blobs },
       });
 
+      let via: 'bluetooth' | 'wifi' | 'queued';
       try {
-        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 45_000, true);
+        via = await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 45_000, true);
       } catch (err) {
         nextChainKey.fill(0);
         throw err;
@@ -1417,6 +1908,7 @@ export class MvChatServer {
           kind: 'vault-share' as const,
           text: `Shared ${items.length} encrypted item${items.length === 1 ? '' : 's'}`,
           sentAt,
+          deliveryStatus: via === 'queued' ? ('sent' as const) : ('delivered' as const),
           vaultShareMeta: {
             itemCount: items.length,
             titles: items.slice(0, 4).map((i) => i.title),
@@ -1519,6 +2011,7 @@ export class MvChatServer {
     sess.myKeyPair = null;
     sess.messages = [];
     sess.pendingVaultShares.clear();
+    sess.pendingViewOncePhotos.clear();
   }
 
   public stop(): void {
@@ -1526,6 +2019,7 @@ export class MvChatServer {
     this.radarVisible = false;
     this.btActive = false;
     this.btScanning = false;
+    this.btDaemonReady = false;
     if (this.beaconTimer) {
       clearInterval(this.beaconTimer);
       this.beaconTimer = null;
@@ -1543,6 +2037,18 @@ export class MvChatServer {
         this.btProcess.kill();
       } catch {}
       this.btProcess = null;
+    }
+    if (this.btDaemonProc) {
+      try {
+        this.btDaemonProc.stdin?.write('QUIT\n');
+        this.btDaemonProc.kill();
+      } catch {}
+      this.btDaemonProc = null;
+    }
+    for (const [id, p] of this.btDaemonPending) {
+      clearTimeout(p.timer);
+      p.reject(new Error('Chat stopped'));
+      this.btDaemonPending.delete(id);
     }
     if (this.udpSocket) {
       try {

@@ -73,6 +73,7 @@ export interface MvElectronApi {
   exportItemDecrypted(itemId: string): Promise<{ savedPath: string } | null>;
   changePassword(currentPassword: string, newPassword: string): Promise<void>;
   configureDuressPassword(masterPassword: string, duressPassword: string): Promise<void>;
+  generateRecoveryKey(masterPassword: string): Promise<{ recoveryKey: string }>;
   runIntegrityAudit(): Promise<IntegrityAuditReport>;
   getMemoryTelemetry(): Promise<ProcessMemoryTelemetry>;
   trimMemory(): Promise<ProcessMemoryTelemetry>;
@@ -179,6 +180,30 @@ export interface MvElectronApi {
   mvChatAccept(chatId: string): Promise<ChatSessionSnapshot>;
   mvChatDecline(chatId: string): Promise<void>;
   mvChatSendText(args: { chatId: string; text: string; ttlSec?: number }): Promise<void>;
+  mvChatSendTyping(chatId: string): Promise<void>;
+  mvChatSendVoiceNote(args: {
+    chatId: string;
+    audioBase64: string;
+    mimeType: string;
+    durationSec: number;
+  }): Promise<void>;
+  mvChatSendPhoto(args: {
+    chatId: string;
+    photoBase64: string;
+    mimeType: string;
+    caption?: string;
+    viewOnce: boolean;
+  }): Promise<void>;
+  mvChatRevealViewOncePhoto(args: {
+    chatId: string;
+    msgId: string;
+  }): Promise<{ dataUrl: string } | null>;
+  mvChatSetVerifiedContact(args: {
+    peerId: string;
+    displayName: string;
+    safetyCode: string;
+    verified: boolean;
+  }): Promise<void>;
   mvChatSendVaultItems(args: { chatId: string; itemIds: string[] }): Promise<void>;
   mvChatSaveSharedItems(args: {
     chatId: string;

@@ -20,8 +20,9 @@ import {
   Star,
   User,
   Users,
+  Wifi,
 } from 'lucide-react';
-import type { FolderIconId } from '../../shared/types';
+import type { FolderIconId, VaultItemKind } from '../../shared/types';
 import type { ViewerKind } from '../registries/viewerRegistry';
 import mvLogoSrc from '../assets/mv-logo.png';
 
@@ -83,10 +84,26 @@ export interface ItemVisualStyle {
 }
 
 export function getItemVisual(
-  kind: 'file' | 'person' | 'password' | 'note' | 'link' | 'custom' | 'finance',
+  kind: VaultItemKind,
   viewerKind?: ViewerKind,
   size = 18
 ): ItemVisualStyle {
+  if (kind === 'wifi') {
+    return {
+      icon: <Wifi size={size} strokeWidth={1.8} />,
+      color: '#38bdf8',
+      bgTint: 'rgba(56, 189, 248, 0.12)',
+      label: 'Wi-Fi QR',
+    };
+  }
+  if (kind === 'seed') {
+    return {
+      icon: <Shield size={size} strokeWidth={1.8} />,
+      color: '#f59e0b',
+      bgTint: 'rgba(245, 158, 11, 0.12)',
+      label: 'Crypto Seed',
+    };
+  }
   if (kind === 'finance') {
     return {
       icon: <Coins size={size} strokeWidth={1.8} />,

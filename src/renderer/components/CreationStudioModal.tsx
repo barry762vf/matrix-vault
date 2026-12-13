@@ -15,6 +15,7 @@ import {
   Trash2,
   UserPlus,
   Wand2,
+  Wifi,
   X,
 } from 'lucide-react';
 import type {
@@ -37,6 +38,8 @@ export type StudioCreationKind =
   | 'password'
   | 'person'
   | 'note'
+  | 'wifi'
+  | 'seed'
   | 'excel'
   | 'html'
   | 'link'
@@ -283,6 +286,22 @@ const RAIL_ITEMS: Array<{
     color: '#60a5fa',
   },
   {
+    id: 'wifi',
+    label: 'Wi-Fi QR Card',
+    sub: 'SSID, key & join QR',
+    section: 'create',
+    icon: <Wifi size={16} />,
+    color: '#38bdf8',
+  },
+  {
+    id: 'seed',
+    label: 'Crypto Seed',
+    sub: '12/24-word recovery grid',
+    section: 'create',
+    icon: <Shield size={16} />,
+    color: '#f59e0b',
+  },
+  {
     id: 'custom',
     label: 'Custom Card',
     sub: 'Reusable templates',
@@ -414,6 +433,19 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
   // Link fields
   const [linkDesc, setLinkDesc] = useState(existingItem?.link?.description || '');
   const [linkCategory, setLinkCategory] = useState(existingItem?.link?.category || '');
+
+  // Wi-Fi QR Card fields
+  const [wifiSsid, setWifiSsid] = useState(existingItem?.wifi?.ssid || '');
+  const [wifiPassword, setWifiPassword] = useState(existingItem?.wifi?.password || '');
+  const [wifiSecurity, setWifiSecurity] = useState<'WPA' | 'WEP' | 'nopass'>(
+    existingItem?.wifi?.security || 'WPA'
+  );
+  const [wifiHidden, setWifiHidden] = useState(Boolean(existingItem?.wifi?.hidden));
+
+  // Crypto Seed Phrase fields
+  const [seedWalletName, setSeedWalletName] = useState(existingItem?.seed?.walletName || '');
+  const [seedWordsText, setSeedWordsText] = useState((existingItem?.seed?.words || []).join(' '));
+  const [seedPassphrase, setSeedPassphrase] = useState(existingItem?.seed?.passphrase || '');
 
   // Folder creation fields
   const [newFolderName, setNewFolderName] = useState('');
@@ -551,7 +583,15 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
 
       const resolvedTitle =
         title.trim() ||
-        (kind === 'person' ? fullName.trim() : kind === 'password' ? service.trim() : '') ||
+        (kind === 'person'
+          ? fullName.trim()
+          : kind === 'password'
+            ? service.trim()
+            : kind === 'wifi'
+              ? wifiSsid.trim()
+              : kind === 'seed'
+                ? seedWalletName.trim()
+                : '') ||
         'Untitled Entry';
 
       const base: VaultItem = {
@@ -642,6 +682,24 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
           url: url.trim(),
           description: linkDesc.trim(),
           category: linkCategory.trim() || undefined,
+        };
+      } else if (kind === 'wifi') {
+        base.wifi = {
+          ssid: wifiSsid.trim() || resolvedTitle,
+          password: wifiPassword,
+          security: wifiSecurity,
+          hidden: wifiHidden,
+        };
+      } else if (kind === 'seed') {
+        const words = seedWordsText
+          .trim()
+          .split(/\s+/)
+          .map((w) => w.trim())
+          .filter(Boolean);
+        base.seed = {
+          walletName: seedWalletName.trim() || resolvedTitle,
+          words,
+          passphrase: seedPassphrase.trim() || undefined,
         };
       } else if (kind === 'custom') {
         base.custom = {
@@ -1545,6 +1603,94 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
                             className="mv-input w-full h-24"
                             value={linkDesc}
                             onChange={(e) => setLinkDesc(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {/* WI-FI QR CARD FORM */}
+                    {kind === 'wifi' && (
+                      <div className="space-y-3 border-t border-[var(--mv-border)] pt-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <label className="space-y-1">
+                            <span className="text-[var(--mv-text-muted)]">Network Name (SSID)</span>
+                            <input
+                              className="mv-input w-full"
+                              value={wifiSsid}
+                              onChange={(e) => setWifiSsid(e.target.value)}
+                              placeholder="Home_5G, Office_WiFi..."
+                              required
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[var(--mv-text-muted)]">Security</span>
+                            <select
+                              className="mv-input w-full"
+                              value={wifiSecurity}
+                              onChange={(e) =>
+                                setWifiSecurity(e.target.value as 'WPA' | 'WEP' | 'nopass')
+                              }
+                            >
+                              <option value="WPA">WPA / WPA2 / WPA3</option>
+                              <option value="WEP">WEP</option>
+                              <option value="nopass">Open (No Password)</option>
+                            </select>
+                          </label>
+                        </div>
+                        {wifiSecurity !== 'nopass' && (
+                          <label className="space-y-1 block">
+                            <span className="text-[var(--mv-text-muted)]">Wi-Fi Password</span>
+                            <input
+                              className="mv-input w-full font-mono"
+                              value={wifiPassword}
+                              onChange={(e) => setWifiPassword(e.target.value)}
+                              placeholder="Enter Wi-Fi passphrase"
+                            />
+                          </label>
+                        )}
+                        <label className="flex items-center gap-2 text-xs text-[var(--mv-text-muted)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={wifiHidden}
+                            onChange={(e) => setWifiHidden(e.target.checked)}
+                          />
+                          Hidden SSID broadcast
+                        </label>
+                      </div>
+                    )}
+
+                    {/* CRYPTO SEED PHRASE FORM */}
+                    {kind === 'seed' && (
+                      <div className="space-y-3 border-t border-[var(--mv-border)] pt-4">
+                        <label className="space-y-1 block">
+                          <span className="text-[var(--mv-text-muted)]">Wallet / Hardware Device Name</span>
+                          <input
+                            className="mv-input w-full"
+                            value={seedWalletName}
+                            onChange={(e) => setSeedWalletName(e.target.value)}
+                            placeholder="Ledger Nano, Trezor, MetaMask, Coldcard..."
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-[var(--mv-text-muted)]">
+                            Recovery Seed Words (12 or 24 words, space separated)
+                          </span>
+                          <textarea
+                            className="mv-input w-full h-28 font-mono"
+                            value={seedWordsText}
+                            onChange={(e) => setSeedWordsText(e.target.value)}
+                            placeholder="abandon ability able about above absent absorb abstract absurd abuse access accident"
+                            required
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-[var(--mv-text-muted)]">Optional BIP-39 Passphrase (25th word)</span>
+                          <input
+                            type="password"
+                            className="mv-input w-full font-mono"
+                            value={seedPassphrase}
+                            onChange={(e) => setSeedPassphrase(e.target.value)}
+                            placeholder="Leave blank if unused"
                           />
                         </label>
                       </div>

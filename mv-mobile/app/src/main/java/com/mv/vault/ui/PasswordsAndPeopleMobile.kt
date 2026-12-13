@@ -1,5 +1,7 @@
 package com.mv.vault.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -20,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -33,9 +36,96 @@ import com.mv.vault.data.MvFolder
 import com.mv.vault.data.MvItem
 import com.mv.vault.data.MvPasswordPayload
 import com.mv.vault.data.MvPersonPayload
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
+
+private fun parseMobilePasswordCsv(csvText: String, existing: List<MvItem>): List<MvItem> {
+    val clean = csvText.removePrefix("\uFEFF")
+    val rows = mutableListOf<List<String>>()
+    val row = mutableListOf<String>()
+    val sb = StringBuilder()
+    var inQuotes = false
+    var i = 0
+    while (i < clean.length) {
+        val ch = clean[i]
+        if (inQuotes) {
+            if (ch == '"') {
+                if (i + 1 < clean.length && clean[i + 1] == '"') { sb.append('"'); i++ }
+                else inQuotes = false
+            } else sb.append(ch)
+        } else when (ch) {
+            '"' -> inQuotes = true
+            ',' -> { row.add(sb.toString()); sb.clear() }
+            '\r', '\n' -> {
+                if (ch == '\r' && i + 1 < clean.length && clean[i + 1] == '\n') i++
+                row.add(sb.toString()); sb.clear()
+                if (row.any { it.isNotBlank() }) rows.add(row.toList())
+                row.clear()
+            }
+            else -> sb.append(ch)
+        }
+        i++
+    }
+    row.add(sb.toString())
+    if (row.any { it.isNotBlank() }) rows.add(row.toList())
+    if (rows.size < 2) return emptyList()
+
+    val headers = rows[0].map { it.trim().lowercase() }
+    fun col(vararg names: String): Int = headers.indexOfFirst { h -> names.any { h == it || h.contains(it) } }
+    val nameIdx = col("name", "title", "service", "site")
+    val urlIdx = col("url", "login_uri", "website", "uri")
+    val userIdx = col("username", "login_username", "user", "email")
+    val passIdx = col("password", "login_password", "pass")
+    val noteIdx = col("note", "notes", "extra")
+    val totpIdx = col("totp", "login_totp", "2fa")
+    if (passIdx < 0 && userIdx < 0) return emptyList()
+
+    val seen = existing.mapNotNull { it.password?.let { p -> "${p.service.lowercase()}|${p.username.lowercase()}|${p.password}" } }.toHashSet()
+    val now = Instant.now().toString()
+    val out = mutableListOf<MvItem>()
+    for (r in 1 until rows.size) {
+        val cols = rows[r]
+        val rawName = if (nameIdx in cols.indices) cols[nameIdx].trim() else ""
+        val rawUrl = if (urlIdx in cols.indices) cols[urlIdx].trim() else ""
+        val rawUser = if (userIdx in cols.indices) cols[userIdx].trim() else ""
+        val rawPass = if (passIdx in cols.indices) cols[passIdx].trim() else ""
+        val rawNote = if (noteIdx in cols.indices) cols[noteIdx].trim() else ""
+        val rawTotp = if (totpIdx in cols.indices) cols[totpIdx].trim() else ""
+        if (rawPass.isBlank() && rawUser.isBlank()) continue
+        val title = rawName.ifBlank { rawUrl.removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { rawUser.ifBlank { "Imported Login" } } }.take(70)
+        val key = "${title.lowercase()}|${rawUser.lowercase()}|$rawPass"
+        if (!seen.add(key)) continue
+        val totp = Regex("[?&]secret=([A-Z2-7=]+)", RegexOption.IGNORE_CASE).find(rawTotp)?.groupValues?.getOrNull(1)?.uppercase()
+            ?: rawTotp.replace(Regex("\\s+"), "").uppercase().takeIf { Regex("^[A-Z2-7=]{8,}$").matches(it) } ?: ""
+        out.add(
+            MvItem(
+                id = "csv-${UUID.randomUUID().toString().take(10)}",
+                kind = "password",
+                folderId = "fld-passwords",
+                title = title,
+                tags = listOf("imported-csv"),
+                favorite = false,
+                notes = rawNote,
+                createdAt = now,
+                updatedAt = now,
+                password = MvPasswordPayload(
+                    service = title,
+                    username = rawUser,
+                    email = if (rawUser.contains("@")) rawUser else "",
+                    password = rawPass,
+                    url = rawUrl,
+                    category = "other",
+                    totpSecret = totp
+                )
+            )
+        )
+    }
+    return out
+}
 
 @Composable
 fun PasswordsWorkspaceMobile(
@@ -48,6 +138,8 @@ fun PasswordsWorkspaceMobile(
     onUpdateItem: (MvItem) -> Unit,
     onDeleteItem: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -57,6 +149,19 @@ fun PasswordsWorkspaceMobile(
     var editingItem by remember { mutableStateOf<MvItem?>(null) }
     var creatingNew by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<MvItem?>(null) }
+
+    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                try {
+                    val txt = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                    parseMobilePasswordCsv(txt, items)
+                } catch (_: Exception) { emptyList() }
+            }
+            imported.forEach { onCreateItem(it) }
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -98,27 +203,37 @@ fun PasswordsWorkspaceMobile(
                         Text("Passwords", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                         Text("${items.size}", color = palette.muted, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { csvLauncher.launch(arrayOf("text/*", "text/csv", "*/*")) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 42.dp)
+                        ) {
+                            Icon(Icons.Default.FileUpload, contentDescription = "Import CSV", tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("CSV", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                        }
                         OutlinedButton(
                             onClick = { showGen = !showGen },
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.heightIn(min = 42.dp)
                         ) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Gen", color = Color.White, fontSize = 13.sp, maxLines = 1)
+                            Spacer(Modifier.width(3.dp))
+                            Text("Gen", color = Color.White, fontSize = 12.sp, maxLines = 1)
                         }
                         Button(
                             onClick = { creatingNew = true },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.heightIn(min = 42.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Add", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1)
                         }
                     }
                 }

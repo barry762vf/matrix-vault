@@ -7,11 +7,12 @@ use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "android")]
 use zeroize::Zeroize;
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub const ENGINE_VERSION: &str = "Rust Native Core v1.1.0 (AES-256-GCM + Zeroize)";
+pub const ENGINE_VERSION: &str = "Rust Native Core v2.0.0 (AES-256-GCM + Zeroize)";
 
 pub fn derive_key_pbkdf2(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
     let mut out = [0u8; 32];

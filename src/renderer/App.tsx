@@ -372,7 +372,7 @@ export const App: React.FC = () => {
     };
   }, [showToast, clearExternalDrag]);
 
-  // Auto-show Windows Patch Notes once immediately after installing a new version
+  // Auto-show Windows Patch Notes once immediately after installing a new version + Due-Date Debt Alert
   useEffect(() => {
     if (!session) return;
     try {
@@ -382,6 +382,19 @@ export const App: React.FC = () => {
       }
     } catch {
       // Ignore storage failures
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const dueCount = session.manifest.items.filter(
+      (i) =>
+        !i.deletedAt &&
+        i.kind === 'finance' &&
+        i.finance &&
+        !i.finance.settled &&
+        i.finance.dueDate &&
+        i.finance.dueDate <= todayIso
+    ).length;
+    if (dueCount > 0) {
+      showToast(`${dueCount} debt entr${dueCount === 1 ? 'y is' : 'ies are'} due today or overdue in Money & Debt`);
     }
   }, [session?.vaultPath]);
 
@@ -2035,6 +2048,23 @@ export const App: React.FC = () => {
                       items={manifest.items}
                       onCopySecret={handleCopySecret}
                       onNewPassword={() => setStudioModal({ mode: 'create', kind: 'password' })}
+                      onImportPasswords={async (imported, skipped) => {
+                        if (imported.length === 0) {
+                          showToast(
+                            skipped > 0
+                              ? `All ${skipped} CSV logins already exist in vault`
+                              : 'No valid login rows found in CSV'
+                          );
+                          return;
+                        }
+                        await persistManifest({
+                          ...manifest,
+                          items: [...imported, ...manifest.items],
+                        });
+                        showToast(
+                          `Encrypted ${imported.length} login${imported.length === 1 ? '' : 's'} from CSV${skipped > 0 ? ` (${skipped} duplicate skipped)` : ''}`
+                        );
+                      }}
                       onEditItem={(it) =>
                         setStudioModal({ mode: 'edit', kind: 'password', item: it })
                       }

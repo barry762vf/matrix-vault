@@ -11,6 +11,10 @@
 //! 4. `mv-bt-bridge.exe --call <MAC> <METHOD> <PATH> [timeout_ms]`
 //!    Connects outbound over Windows Bluetooth RFCOMM to `MV Secret Chat` UUID on `<MAC>`,
 //!    reads optional request body from stdin, and writes `<status>\n<body>` to stdout.
+//! 5. `mv-bt-bridge.exe --daemon`
+//!    Persistent stdin/stdout JSON-RPC worker keeping Winsock initialized across calls
+//!    (`CALL <id> <MAC> <METHOD> <PATH> <timeoutMs> <bodyBase64>` / `SCAN <id> <inquiry01>`),
+//!    eliminating Windows process-spawn latency for Secret Chat over Bluetooth!
 //!
 //! Security model:
 //! - Transport bridge only — all Secret Chat & MV Drop payloads are already end-to-end
@@ -24,10 +28,11 @@ fn main() {
 #[cfg(windows)]
 mod win_bt {
     use std::env;
-    use std::io::{self, Read, Write};
+    use std::io::{self, BufRead, Read, Write};
     use std::mem::{size_of, zeroed};
     use std::net::TcpStream;
     use std::ptr::null_mut;
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
 
@@ -105,6 +110,69 @@ mod win_bt {
                 c if (c as u32) < 0x20 => {}
                 c => out.push(c),
             }
+        }
+        out
+    }
+
+    const B64_TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    fn b64_encode(input: &[u8]) -> String {
+        let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+        let mut i = 0;
+        while i < input.len() {
+            let b0 = input[i] as u32;
+            let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+            let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(B64_TABLE[((triple >> 18) & 0x3F) as usize] as char);
+            out.push(B64_TABLE[((triple >> 12) & 0x3F) as usize] as char);
+            if i + 1 < input.len() {
+                out.push(B64_TABLE[((triple >> 6) & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if i + 2 < input.len() {
+                out.push(B64_TABLE[(triple & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            i += 3;
+        }
+        out
+    }
+
+    fn b64_val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    fn b64_decode(s: &str) -> Vec<u8> {
+        let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+        let mut i = 0;
+        while i + 3 < clean.len() {
+            let Some(v0) = b64_val(clean[i]) else { break };
+            let Some(v1) = b64_val(clean[i + 1]) else { break };
+            let pad2 = clean[i + 2] == b'=';
+            let pad3 = clean[i + 3] == b'=';
+            let v2 = if pad2 { 0 } else { b64_val(clean[i + 2]).unwrap_or(0) };
+            let v3 = if pad3 { 0 } else { b64_val(clean[i + 3]).unwrap_or(0) };
+            let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+            out.push(((triple >> 16) & 0xFF) as u8);
+            if !pad2 {
+                out.push(((triple >> 8) & 0xFF) as u8);
+            }
+            if !pad3 {
+                out.push((triple & 0xFF) as u8);
+            }
+            i += 4;
         }
         out
     }
@@ -320,7 +388,7 @@ mod win_bt {
         }
     }
 
-    fn run_scan(issue_inquiry: bool) {
+    fn collect_scan_json(issue_inquiry: bool) -> String {
         unsafe {
             let mut params: BLUETOOTH_DEVICE_SEARCH_PARAMS = zeroed();
             params.dwSize = size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32;
@@ -371,29 +439,27 @@ mod win_bt {
                 }
                 BluetoothFindDeviceClose(h_find);
             }
-            println!("[{}]", entries.join(","));
+            format!("[{}]", entries.join(","))
         }
     }
 
-    fn run_client_call(mac_str: &str, method: &str, path: &str, timeout_ms: i32) {
-        let Some(bt_addr) = parse_bt_mac(mac_str) else {
-            eprintln!("Invalid Bluetooth MAC");
-            std::process::exit(2);
-        };
-        let mut req_body = Vec::new();
-        let _ = io::stdin().read_to_end(&mut req_body);
+    fn run_scan(issue_inquiry: bool) {
+        println!("{}", collect_scan_json(issue_inquiry));
+    }
 
+    /// Executes a single outbound RFCOMM call assuming WSAStartup has already been called.
+    fn execute_bt_call(
+        mac_str: &str,
+        method: &str,
+        path: &str,
+        req_body: &[u8],
+        timeout_ms: i32,
+    ) -> Result<(u32, Vec<u8>), String> {
+        let bt_addr = parse_bt_mac(mac_str).ok_or_else(|| "Invalid Bluetooth MAC".to_string())?;
         unsafe {
-            let mut wsa: WSADATA = zeroed();
-            if WSAStartup(0x0202, &mut wsa) != 0 {
-                eprintln!("WSAStartup failed");
-                std::process::exit(3);
-            }
             let sock = socket(AF_BTH as i32, SOCK_STREAM, BTHPROTO_RFCOMM as i32);
             if sock == INVALID_SOCKET {
-                eprintln!("Bluetooth socket unavailable");
-                WSACleanup();
-                std::process::exit(4);
+                return Err("Bluetooth socket unavailable".to_string());
             }
 
             let tv = timeout_ms.max(1500);
@@ -425,35 +491,128 @@ mod win_bt {
             ) == SOCKET_ERROR
             {
                 let code = WSAGetLastError();
-                eprintln!("Bluetooth RFCOMM connect failed (WSA {code})");
                 closesocket(sock);
-                WSACleanup();
-                std::process::exit(5);
+                return Err(format!("Bluetooth RFCOMM connect failed (WSA {code})"));
             }
 
             let rpc_res = (|| -> io::Result<(u32, Vec<u8>)> {
                 write_sized_bytes(sock, method.as_bytes())?;
                 write_sized_bytes(sock, path.as_bytes())?;
-                write_sized_bytes(sock, &req_body)?;
+                write_sized_bytes(sock, req_body)?;
                 let status = read_u32_be(sock)?;
                 let resp = read_sized_bytes(sock, MAX_FRAME_BYTES)?;
                 Ok((status, resp))
             })();
 
             closesocket(sock);
-            WSACleanup();
+            rpc_res.map_err(|e| format!("Bluetooth RPC failed: {e}"))
+        }
+    }
 
-            match rpc_res {
-                Ok((status, resp)) => {
+    fn run_daemon() {
+        unsafe {
+            let mut wsa: WSADATA = zeroed();
+            if WSAStartup(0x0202, &mut wsa) != 0 {
+                println!(r#"{{"ready":false,"error":"WSAStartup failed"}}"#);
+                return;
+            }
+        }
+        let stdout_lock = Arc::new(Mutex::new(()));
+        {
+            let _g = stdout_lock.lock().unwrap();
+            println!(r#"{{"ready":true,"mode":"daemon"}}"#);
+            let _ = io::stdout().flush();
+        }
+
+        let stdin = io::stdin();
+        for line_res in stdin.lock().lines() {
+            let Ok(line) = line_res else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.splitn(7, ' ').collect();
+            let cmd = parts[0];
+            if cmd == "QUIT" {
+                break;
+            }
+            if cmd == "SCAN" && parts.len() >= 3 {
+                let req_id = parts[1].to_string();
+                let inquiry = parts[2] == "1";
+                let out_lock = Arc::clone(&stdout_lock);
+                thread::spawn(move || {
+                    let json = collect_scan_json(inquiry);
+                    let encoded = b64_encode(json.as_bytes());
+                    let _g = out_lock.lock().unwrap();
                     let mut out = io::stdout().lock();
-                    let _ = writeln!(out, "{status}");
-                    let _ = out.write_all(&resp);
+                    let _ = writeln!(out, "RESP {req_id} 200 {encoded}");
                     let _ = out.flush();
-                }
-                Err(e) => {
-                    eprintln!("Bluetooth RPC failed: {e}");
-                    std::process::exit(6);
-                }
+                });
+                continue;
+            }
+            if cmd == "CALL" && parts.len() >= 6 {
+                let req_id = parts[1].to_string();
+                let mac = parts[2].to_string();
+                let method = parts[3].to_string();
+                let path = parts[4].to_string();
+                let timeout_ms = parts[5].parse::<i32>().unwrap_or(5000);
+                let body_b64 = parts.get(6).copied().unwrap_or("");
+                let req_body = if body_b64.is_empty() || body_b64 == "-" {
+                    Vec::new()
+                } else {
+                    b64_decode(body_b64)
+                };
+                let out_lock = Arc::clone(&stdout_lock);
+                thread::spawn(move || {
+                    match execute_bt_call(&mac, &method, &path, &req_body, timeout_ms) {
+                        Ok((status, resp)) => {
+                            let encoded = b64_encode(&resp);
+                            let _g = out_lock.lock().unwrap();
+                            let mut out = io::stdout().lock();
+                            let _ = writeln!(out, "RESP {req_id} {status} {encoded}");
+                            let _ = out.flush();
+                        }
+                        Err(err_msg) => {
+                            let safe_err = err_msg.replace(['\r', '\n'], " ");
+                            let _g = out_lock.lock().unwrap();
+                            let mut out = io::stdout().lock();
+                            let _ = writeln!(out, "ERR {req_id} {safe_err}");
+                            let _ = out.flush();
+                        }
+                    }
+                });
+            }
+        }
+        unsafe {
+            WSACleanup();
+        }
+    }
+
+    fn run_client_call(mac_str: &str, method: &str, path: &str, timeout_ms: i32) {
+        let mut req_body = Vec::new();
+        let _ = io::stdin().read_to_end(&mut req_body);
+
+        unsafe {
+            let mut wsa: WSADATA = zeroed();
+            if WSAStartup(0x0202, &mut wsa) != 0 {
+                eprintln!("WSAStartup failed");
+                std::process::exit(3);
+            }
+        }
+        let res = execute_bt_call(mac_str, method, path, &req_body, timeout_ms);
+        unsafe {
+            WSACleanup();
+        }
+        match res {
+            Ok((status, resp)) => {
+                let mut out = io::stdout().lock();
+                let _ = writeln!(out, "{status}");
+                let _ = out.write_all(&resp);
+                let _ = out.flush();
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(5);
             }
         }
     }
@@ -606,6 +765,10 @@ mod win_bt {
 
     pub fn run() {
         let args: Vec<String> = env::args().collect();
+        if args.get(1).map(|s| s.as_str()) == Some("--daemon") {
+            run_daemon();
+            return;
+        }
         if args.get(1).map(|s| s.as_str()) == Some("--scan") {
             let inquiry = args.iter().any(|a| a == "--inquiry");
             run_scan(inquiry);

@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
+  BarChart3,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,6 +14,7 @@ import {
   Copy,
   Edit3,
   History,
+  Image as ImageIcon,
   List,
   Plus,
   Receipt,
@@ -19,6 +23,7 @@ import {
   Trash2,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import type { FinanceEntryType, FinancePaymentEntry, VaultItem } from '../../shared/types';
 import { retroSfx } from '../audio/retroSfx';
@@ -102,6 +107,18 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
 
+  // Money 2.0: Offline IQD <-> USD Rate + Combined Net Worth + Encrypted Receipt Viewer
+  const [usdToIqdRate, setUsdToIqdRate] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('mv_usd_iqd_rate') || '1500');
+    return Number.isFinite(saved) && saved > 0 ? saved : 1500;
+  });
+  const [editingRate, setEditingRate] = useState(false);
+  const [rateDraft, setRateDraft] = useState(String(usdToIqdRate));
+  const [showCombinedIqdUsd, setShowCombinedIqdUsd] = useState(false);
+  const [receiptTargetId, setReceiptTargetId] = useState<string | null>(null);
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
+  const receiptInputRef = useRef<HTMLInputElement | null>(null);
+
   // All currencies currently used in records (IQD always first!)
   const activeCurrencies = useMemo(() => {
     const set = new Set<string>(['IQD']);
@@ -162,6 +179,76 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
       debtPct: Math.round((iOwe / totalMagnitude) * 100),
     };
   }, [financeItems, effectiveCurrency]);
+
+  // Combined IQD + USD Net Worth (100% offline using local exchange rate)
+  const combinedNetIqd = useMemo(() => {
+    let totalIqd = 0;
+    for (const it of financeItems) {
+      const f = it.finance!;
+      if (f.settled || f.entryType === 'expense') continue;
+      const cur = f.currency || 'IQD';
+      if (cur !== 'IQD' && cur !== 'USD') continue;
+      const rem = Math.max(0, f.amount - (f.paidAmount || 0));
+      const inIqd = cur === 'USD' ? rem * usdToIqdRate : rem;
+      if (f.entryType === 'i-owe') totalIqd -= inIqd;
+      else totalIqd += inIqd;
+    }
+    return totalIqd;
+  }, [financeItems, usdToIqdRate]);
+
+  // 6-Month Cashflow Mini-Chart (Inflow/Cash vs Outflow/Expenses)
+  const monthlyCashflow = useMemo(() => {
+    const months: Array<{ key: string; label: string; inflow: number; outflow: number }> = [];
+    const now = new Date();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleString(undefined, { month: 'short' });
+      months.push({ key, label, inflow: 0, outflow: 0 });
+    }
+    const byKey = new Map(months.map((m) => [m.key, m]));
+    for (const it of financeItems) {
+      const f = it.finance!;
+      if ((f.currency || 'IQD') !== effectiveCurrency) continue;
+      const ym = (it.createdAt || '').slice(0, 7);
+      const bucket = byKey.get(ym);
+      if (!bucket) continue;
+      if (f.entryType === 'cash' || f.entryType === 'owed-to-me') bucket.inflow += f.amount;
+      else bucket.outflow += f.amount;
+    }
+    const maxVal = Math.max(1, ...months.map((m) => Math.max(m.inflow, m.outflow)));
+    return { months, maxVal, hasData: months.some((m) => m.inflow > 0 || m.outflow > 0) };
+  }, [financeItems, effectiveCurrency]);
+
+  const handleAttachReceiptFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const targetId = receiptTargetId;
+    setReceiptTargetId(null);
+    if (!file || !targetId) return;
+    const item = financeItems.find((x) => x.id === targetId);
+    if (!item || !item.finance) return;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const { blobId } = await window.mvApi.storeBufferBlob(buf);
+      buf.fill(0);
+      retroSfx.success();
+      onUpdateItem({
+        ...item,
+        updatedAt: new Date().toISOString(),
+        finance: { ...item.finance, receiptBlobId: blobId },
+      });
+    } catch {}
+  };
+
+  const handleViewReceipt = async (blobId: string) => {
+    try {
+      const bytes = await window.mvApi.readBlobBytes(blobId);
+      const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: 'image/jpeg' }));
+      setReceiptPreviewUrl(url);
+      retroSfx.click();
+    } catch {}
+  };
 
   // Recent counterparty names for 1-click auto-suggest chips
   const recentPeople = useMemo(() => {
@@ -414,7 +501,65 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Offline IQD <-> USD Exchange Rate Pill */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-black/45 border border-white/[0.08] text-[11px] font-mono">
+              <ArrowLeftRight size={12} className="text-[var(--mv-primary)]" />
+              {editingRate ? (
+                <form
+                  className="flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const v = Number(rateDraft);
+                    if (Number.isFinite(v) && v > 0) {
+                      setUsdToIqdRate(v);
+                      localStorage.setItem('mv_usd_iqd_rate', String(v));
+                    }
+                    setEditingRate(false);
+                  }}
+                >
+                  <span className="text-[var(--mv-text-muted)]">1 USD =</span>
+                  <input
+                    value={rateDraft}
+                    onChange={(e) => setRateDraft(e.target.value)}
+                    className="w-16 bg-black/70 border border-emerald-400/40 rounded px-1 py-0.5 text-[11px] text-white outline-none"
+                    autoFocus
+                  />
+                  <button type="submit" className="text-emerald-400 hover:underline">
+                    OK
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRateDraft(String(usdToIqdRate));
+                    setEditingRate(true);
+                  }}
+                  className="text-white/85 hover:text-[var(--mv-primary)] tabular-nums"
+                  title="Click to edit offline USD to IQD rate"
+                >
+                  1 USD = {usdToIqdRate.toLocaleString()} IQD
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                retroSfx.click();
+                setShowCombinedIqdUsd((v) => !v);
+              }}
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-mono font-semibold border transition-all ${
+                showCombinedIqdUsd
+                  ? 'bg-emerald-500/18 border-emerald-400/50 text-emerald-200'
+                  : 'bg-black/45 border-white/[0.08] text-[var(--mv-text-muted)] hover:text-white'
+              }`}
+              title="Combine IQD + USD balances using your offline exchange rate"
+            >
+              IQD + USD
+            </button>
+
             <div className="flex items-center gap-1 p-1 rounded-xl bg-black/45 border border-white/[0.08]">
               {activeCurrencies.map((c) => (
                 <button
@@ -444,22 +589,28 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
             {/* NET WORTH / POSITION */}
             <div className="space-y-1">
               <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)]">
-                Net Position ({effectiveCurrency})
+                {showCombinedIqdUsd ? 'Combined Net (IQD + USD)' : `Net Position (${effectiveCurrency})`}
               </div>
               <div
                 className={`text-2xl font-mono font-bold tabular-nums tracking-tight ${
-                  summary.net > 0
+                  (showCombinedIqdUsd ? combinedNetIqd : summary.net) > 0
                     ? 'text-[var(--mv-primary-bright)]'
-                    : summary.net < 0
+                    : (showCombinedIqdUsd ? combinedNetIqd : summary.net) < 0
                       ? 'text-rose-400'
                       : 'text-white'
                 }`}
               >
-                {summary.net > 0 ? '+' : ''}
-                {formatMoney(summary.net, effectiveCurrency)}
+                {(showCombinedIqdUsd ? combinedNetIqd : summary.net) > 0 ? '+' : ''}
+                {formatMoney(showCombinedIqdUsd ? combinedNetIqd : summary.net, showCombinedIqdUsd ? 'IQD' : effectiveCurrency)}
               </div>
-              <div className="text-[11px] text-[var(--mv-text-muted)]">
-                Wallet + Receivables − Debts
+              <div className="text-[11px] text-[var(--mv-text-muted)] font-mono tabular-nums">
+                {showCombinedIqdUsd
+                  ? `≈ ${formatMoney(combinedNetIqd / usdToIqdRate, 'USD')} @ ${usdToIqdRate.toLocaleString()}`
+                  : effectiveCurrency === 'IQD'
+                    ? `≈ ${formatMoney(summary.net / usdToIqdRate, 'USD')}`
+                    : effectiveCurrency === 'USD'
+                      ? `≈ ${formatMoney(summary.net * usdToIqdRate, 'IQD')}`
+                      : 'Wallet + Receivables − Debts'}
               </div>
             </div>
 
@@ -545,7 +696,57 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
               <span>{personBalances.length} active {personBalances.length === 1 ? 'person' : 'people'}</span>
             </div>
           </div>
+
+          {/* 6-MONTH CASHFLOW MINI-CHART */}
+          {monthlyCashflow.hasData && (
+            <div className="pt-3 border-t border-white/[0.06] space-y-2">
+              <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--mv-text-muted)]">
+                <span className="inline-flex items-center gap-1.5 uppercase tracking-wider font-semibold">
+                  <BarChart3 size={12} className="text-[var(--mv-primary)]" /> 6-Month Cashflow ({effectiveCurrency})
+                </span>
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-sm bg-emerald-400" /> In / Cash
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-sm bg-rose-400/90" /> Out / Expense
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-6 gap-2 items-end h-16 px-1">
+                {monthlyCashflow.months.map((m) => {
+                  const inH = Math.max(m.inflow > 0 ? 12 : 4, Math.round((m.inflow / monthlyCashflow.maxVal) * 100));
+                  const outH = Math.max(m.outflow > 0 ? 12 : 4, Math.round((m.outflow / monthlyCashflow.maxVal) * 100));
+                  return (
+                    <div key={m.key} className="flex flex-col items-center gap-1 h-full justify-end">
+                      <div className="w-full flex items-end justify-center gap-1 h-11">
+                        <div
+                          style={{ height: `${inH}%` }}
+                          className="w-2.5 rounded-t bg-emerald-400/85 transition-all"
+                          title={`${m.label} Inflow: ${formatMoney(m.inflow, effectiveCurrency)}`}
+                        />
+                        <div
+                          style={{ height: `${outH}%` }}
+                          className="w-2.5 rounded-t bg-rose-400/80 transition-all"
+                          title={`${m.label} Outflow: ${formatMoney(m.outflow, effectiveCurrency)}`}
+                        />
+                      </div>
+                      <span className="text-[9.5px] font-mono text-[var(--mv-text-muted)]">{m.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
+
+        <input
+          ref={receiptInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleAttachReceiptFile}
+        />
 
         {/* ULTRA-FAST SMART ENTRY COMPOSER */}
         <form
@@ -1060,6 +1261,28 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                               {isHistOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                             </button>
                           )}
+                          {f.receiptBlobId ? (
+                            <button
+                              type="button"
+                              onClick={() => handleViewReceipt(f.receiptBlobId!)}
+                              className="p-1.5 rounded-lg text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
+                              title="View encrypted receipt photo"
+                            >
+                              <ImageIcon size={14} />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReceiptTargetId(item.id);
+                                receiptInputRef.current?.click();
+                              }}
+                              className="p-1.5 rounded-lg text-[var(--mv-text-muted)] hover:text-white hover:bg-white/10"
+                              title="Attach encrypted receipt photo"
+                            >
+                              <Camera size={14} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => copyStatement(item.id, stmt)}
@@ -1169,6 +1392,36 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
           </div>
         )}
       </div>
+
+      {/* Encrypted Receipt Photo Modal */}
+      {receiptPreviewUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 gap-3"
+          onClick={() => {
+            URL.revokeObjectURL(receiptPreviewUrl);
+            setReceiptPreviewUrl(null);
+          }}
+        >
+          <div className="flex items-center gap-3 text-xs font-mono text-emerald-300">
+            <span>Encrypted Receipt Photo · Decrypted in RAM</span>
+            <button
+              type="button"
+              onClick={() => {
+                URL.revokeObjectURL(receiptPreviewUrl);
+                setReceiptPreviewUrl(null);
+              }}
+              className="p-1 rounded-lg bg-white/10 text-white hover:bg-white/20"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <img
+            src={receiptPreviewUrl}
+            alt="Encrypted Receipt"
+            className="max-h-[78vh] max-w-[88vw] rounded-2xl border border-emerald-400/35 object-contain"
+          />
+        </div>
+      )}
     </div>
   );
 };

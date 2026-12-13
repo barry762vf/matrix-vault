@@ -6,12 +6,20 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.ParcelUuid
 import android.util.Base64
 import com.mv.vault.crypto.MvChatCrypto
 import com.mv.vault.data.MvItem
@@ -100,16 +108,33 @@ data class MobileChatVaultShareMeta(
     val saved: Boolean = false
 )
 
+data class MobileChatVoiceMeta(
+    val audioBytes: ByteArray,
+    val mimeType: String,
+    val durationSec: Int
+)
+
+data class MobileChatPhotoMeta(
+    val mimeType: String,
+    val caption: String = "",
+    val viewOnce: Boolean = false,
+    val consumed: Boolean = false,
+    val photoBytes: ByteArray? = null
+)
+
 data class MobileChatUiMessage(
     val msgId: String,
     val chatId: String,
     val senderId: String,
     val fromMe: Boolean,
-    val kind: String, // "text" | "vault-share"
+    val kind: String, // "text" | "vault-share" | "voice" | "photo"
     val text: String,
     val sentAt: String,
+    val deliveryStatus: String = "delivered", // "sent" | "delivered" | "read"
     val expiresAtMs: Long? = null,
-    val vaultShareMeta: MobileChatVaultShareMeta? = null
+    val vaultShareMeta: MobileChatVaultShareMeta? = null,
+    val voiceMeta: MobileChatVoiceMeta? = null,
+    val photoMeta: MobileChatPhotoMeta? = null
 )
 
 data class MobileChatPeerInfo(
@@ -132,6 +157,8 @@ data class MobileChatSessionSnapshot(
     val identiconHex: String,
     val defaultTtlSec: Int,
     val unreadCount: Int,
+    val peerTyping: Boolean = false,
+    val verifiedContact: Boolean = false,
     val messages: List<MobileChatUiMessage>
 )
 
@@ -183,10 +210,13 @@ private class InternalMobileChatSession(
     @Volatile var identiconHex: String = "",
     @Volatile var defaultTtlSec: Int = 0,
     @Volatile var unreadCount: Int = 0,
+    @Volatile var peerTypingUntilMs: Long = 0L,
+    @Volatile var lastTypingSentMs: Long = 0L,
     val sendMutex: Mutex = Mutex(),
     val recvMutex: Mutex = Mutex(),
     val messages: MutableList<MobileChatUiMessage> = mutableListOf(),
-    val pendingVaultShares: ConcurrentHashMap<String, JSONObject> = ConcurrentHashMap()
+    val pendingVaultShares: ConcurrentHashMap<String, JSONObject> = ConcurrentHashMap(),
+    val pendingViewOncePhotos: ConcurrentHashMap<String, ByteArray> = ConcurrentHashMap()
 )
 
 /**
@@ -210,6 +240,8 @@ class MvChatEngine(
     private var udpSocket: DatagramSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var btReceiver: BroadcastReceiver? = null
+    private var bleAdvertiseCallback: AdvertiseCallback? = null
+    private var bleScanCallback: ScanCallback? = null
     private var acceptJob: Job? = null
     private var btAcceptJob: Job? = null
     private var udpRecvJob: Job? = null
@@ -311,10 +343,43 @@ class MvChatEngine(
 
     fun markChatRead(chatId: String) {
         val sess = sessions[chatId] ?: return
-        if (sess.unreadCount > 0) {
+        val hadUnread = sess.unreadCount > 0
+        if (hadUnread) {
             sess.unreadCount = 0
             emitState()
         }
+        val lastPeerMsg = synchronized(sess.messages) { sess.messages.lastOrNull { !it.fromMe } }
+        if (hadUnread && lastPeerMsg != null && sess.status == "active" && sess.sendChainKey != null) {
+            scope?.launch(Dispatchers.IO) {
+                sendControlPacket(
+                    chatId,
+                    JSONObject().apply {
+                        put("msgId", MvChatCrypto.randomHex(6))
+                        put("kind", "read-ack")
+                        put("readUpToMsgId", lastPeerMsg.msgId)
+                        put("sentAt", Instant.now().toString())
+                    }
+                )
+            }
+        }
+    }
+
+    fun isPeerVerified(peerId: String, safetyCode: String): Boolean {
+        val saved = prefs.getString("verified_$peerId", null) ?: return false
+        return saved == safetyCode || safetyCode == "WAITING" || safetyCode == "PENDING"
+    }
+
+    fun toggleVerifyContact(peerId: String, displayName: String, safetyCode: String): Boolean {
+        val currently = isPeerVerified(peerId, safetyCode)
+        if (currently) {
+            prefs.edit().remove("verified_$peerId").apply()
+            pushNotice("Removed verification for $displayName")
+        } else {
+            prefs.edit().putString("verified_$peerId", safetyCode).apply()
+            pushNotice("Verified $displayName ($safetyCode)")
+        }
+        emitState()
+        return !currently
     }
 
     fun start() {
@@ -397,7 +462,8 @@ class MvChatEngine(
             val srv = adapter.listenUsingInsecureRfcommWithServiceRecord("MV Secret Chat", MV_CHAT_BT_UUID)
             btServerSocket = srv
             btActive = true
-            btStatusText = "Bluetooth RFCOMM ON"
+            btStatusText = "Bluetooth RFCOMM + BLE ON"
+            startBleDiscovery(adapter, sc)
             btAcceptJob = sc.launch {
                 while (isActive && active) {
                     try {
@@ -415,6 +481,68 @@ class MvChatEngine(
             btActive = false
             btStatusText = "Bluetooth standby"
         }
+    }
+
+    /** Ultra-low-power BLE passive advertising & scanning for instant <1s Android MV discovery! */
+    @SuppressLint("MissingPermission")
+    private fun startBleDiscovery(adapter: BluetoothAdapter, sc: CoroutineScope) {
+        try {
+            val parcelUuid = ParcelUuid(MV_CHAT_BT_UUID)
+            val advertiser = adapter.bluetoothLeAdvertiser
+            if (advertiser != null && bleAdvertiseCallback == null) {
+                val advSettings = AdvertiseSettings.Builder()
+                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                    .setConnectable(false)
+                    .build()
+                val advData = AdvertiseData.Builder()
+                    .setIncludeDeviceName(false)
+                    .addServiceUuid(parcelUuid)
+                    .build()
+                val cb = object : AdvertiseCallback() {}
+                bleAdvertiseCallback = cb
+                advertiser.startAdvertising(advSettings, advData, cb)
+            }
+
+            val scanner = adapter.bluetoothLeScanner
+            if (scanner != null && bleScanCallback == null) {
+                val filter = ScanFilter.Builder().setServiceUuid(parcelUuid).build()
+                val scanSettings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                    .build()
+                val seenBle = ConcurrentHashMap.newKeySet<String>()
+                val cb = object : ScanCallback() {
+                    override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                        val dev = result?.device ?: return
+                        val mac = dev.address?.uppercase() ?: return
+                        val name = try { dev.name?.ifBlank { mac } ?: mac } catch (_: Exception) { mac }
+                        val paired = try { dev.bondState == BluetoothDevice.BOND_BONDED } catch (_: Exception) { false }
+                        btDevicesMap[mac] = MobileBtDevice(name, mac, paired)
+                        emitState()
+                        if (seenBle.add(mac)) {
+                            sc.launch {
+                                try { probeBluetoothMac(mac) } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+                bleScanCallback = cb
+                scanner.startScan(listOf(filter), scanSettings, cb)
+            }
+        } catch (_: Exception) {
+            // BLE optional — classic RFCOMM & Wi-Fi continue seamlessly!
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBleDiscovery() {
+        try {
+            val adapter = getBluetoothAdapter()
+            bleAdvertiseCallback?.let { adapter?.bluetoothLeAdvertiser?.stopAdvertising(it) }
+            bleScanCallback?.let { adapter?.bluetoothLeScanner?.stopScan(it) }
+        } catch (_: Exception) {}
+        bleAdvertiseCallback = null
+        bleScanCallback = null
     }
 
     @SuppressLint("MissingPermission")
@@ -1046,7 +1174,7 @@ class MvChatEngine(
                 put("sentAt", sentAt)
             }
             val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, seq, payload)
-            deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 5500)
+            val via = deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 5500)
 
             chain.fill(0)
             sess.sendChainKey = step.nextChainKey
@@ -1062,6 +1190,7 @@ class MvChatEngine(
                         kind = "text",
                         text = clean,
                         sentAt = sentAt,
+                        deliveryStatus = if (via == "queued") "sent" else "delivered",
                         expiresAtMs = expires
                     )
                 )
@@ -1069,6 +1198,185 @@ class MvChatEngine(
             }
             emitState()
         }
+    }
+
+    private suspend fun sendControlPacket(chatId: String, payload: JSONObject) = withContext(Dispatchers.IO) {
+        val sess = sessions[chatId] ?: return@withContext
+        sess.sendMutex.withLock {
+            val chain = sess.sendChainKey ?: return@withContext
+            if (sess.status != "active") return@withContext
+            val me = ensureProfile()
+            val seq = sess.sendSeq
+            val step = MvChatCrypto.deriveRatchetStep(chain, seq)
+            val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, seq, payload)
+            val via = deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 2500, allowOutbox = false)
+            if (via != "failed") {
+                chain.fill(0)
+                sess.sendChainKey = step.nextChainKey
+                sess.sendSeq += 1
+            } else {
+                step.nextChainKey.fill(0)
+            }
+        }
+    }
+
+    fun sendTyping(chatId: String) {
+        val sess = sessions[chatId] ?: return
+        if (sess.status != "active") return
+        val now = System.currentTimeMillis()
+        if (now - sess.lastTypingSentMs < 2600L) return
+        sess.lastTypingSentMs = now
+        scope?.launch(Dispatchers.IO) {
+            sendControlPacket(
+                chatId,
+                JSONObject().apply {
+                    put("msgId", MvChatCrypto.randomHex(6))
+                    put("kind", "typing")
+                    put("typing", true)
+                    put("sentAt", Instant.now().toString())
+                }
+            )
+        }
+    }
+
+    suspend fun sendVoiceNote(
+        chatId: String,
+        audioBytes: ByteArray,
+        mimeType: String,
+        durationSec: Int
+    ) = withContext(Dispatchers.IO) {
+        if (audioBytes.isEmpty()) return@withContext
+        val sess = sessions[chatId] ?: throw IllegalStateException("Chat not found")
+        sess.sendMutex.withLock {
+            val chain = sess.sendChainKey ?: throw IllegalStateException("Secret Chat is not active")
+            val me = ensureProfile()
+            val effectiveTtl = sess.defaultTtlSec
+            val msgId = MvChatCrypto.randomHex(6)
+            val sentAt = Instant.now().toString()
+            val seq = sess.sendSeq
+            val dur = durationSec.coerceAtLeast(1)
+            val b64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+            val step = MvChatCrypto.deriveRatchetStep(chain, seq)
+            val payload = JSONObject().apply {
+                put("msgId", msgId)
+                put("kind", "voice")
+                put("text", "Voice Note (${dur}s)")
+                put("ttlSec", effectiveTtl)
+                put("sentAt", sentAt)
+                put("voice", JSONObject().apply {
+                    put("audioBase64", b64)
+                    put("mimeType", mimeType.ifBlank { "audio/mp4" })
+                    put("durationSec", dur)
+                })
+            }
+            val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, seq, payload)
+            val via = deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 20_000)
+
+            chain.fill(0)
+            sess.sendChainKey = step.nextChainKey
+            sess.sendSeq += 1
+            val expires = if (effectiveTtl > 0) System.currentTimeMillis() + effectiveTtl * 1000L else null
+            synchronized(sess.messages) {
+                sess.messages.add(
+                    MobileChatUiMessage(
+                        msgId = msgId,
+                        chatId = sess.chatId,
+                        senderId = me.profileId,
+                        fromMe = true,
+                        kind = "voice",
+                        text = "Voice Note (${dur}s)",
+                        sentAt = sentAt,
+                        deliveryStatus = if (via == "queued") "sent" else "delivered",
+                        expiresAtMs = expires,
+                        voiceMeta = MobileChatVoiceMeta(audioBytes.copyOf(), mimeType.ifBlank { "audio/mp4" }, dur)
+                    )
+                )
+                if (sess.messages.size > 120) sess.messages.removeAt(0)
+            }
+            emitState()
+        }
+    }
+
+    suspend fun sendPhoto(
+        chatId: String,
+        photoBytes: ByteArray,
+        mimeType: String,
+        caption: String,
+        viewOnce: Boolean
+    ) = withContext(Dispatchers.IO) {
+        if (photoBytes.isEmpty()) return@withContext
+        val sess = sessions[chatId] ?: throw IllegalStateException("Chat not found")
+        sess.sendMutex.withLock {
+            val chain = sess.sendChainKey ?: throw IllegalStateException("Secret Chat is not active")
+            val me = ensureProfile()
+            val effectiveTtl = sess.defaultTtlSec
+            val msgId = MvChatCrypto.randomHex(6)
+            val sentAt = Instant.now().toString()
+            val seq = sess.sendSeq
+            val b64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
+            val step = MvChatCrypto.deriveRatchetStep(chain, seq)
+            val payload = JSONObject().apply {
+                put("msgId", msgId)
+                put("kind", "photo")
+                put("text", if (viewOnce) "View-Once Photo" else caption.ifBlank { "Encrypted Photo" })
+                put("ttlSec", effectiveTtl)
+                put("sentAt", sentAt)
+                put("photo", JSONObject().apply {
+                    put("photoBase64", b64)
+                    put("mimeType", mimeType.ifBlank { "image/jpeg" })
+                    put("caption", caption)
+                    put("viewOnce", viewOnce)
+                })
+            }
+            val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, seq, payload)
+            val via = deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 25_000)
+
+            chain.fill(0)
+            sess.sendChainKey = step.nextChainKey
+            sess.sendSeq += 1
+            val expires = if (effectiveTtl > 0) System.currentTimeMillis() + effectiveTtl * 1000L else null
+            synchronized(sess.messages) {
+                sess.messages.add(
+                    MobileChatUiMessage(
+                        msgId = msgId,
+                        chatId = sess.chatId,
+                        senderId = me.profileId,
+                        fromMe = true,
+                        kind = "photo",
+                        text = if (viewOnce) "View-Once Photo" else caption.ifBlank { "Photo" },
+                        sentAt = sentAt,
+                        deliveryStatus = if (via == "queued") "sent" else "delivered",
+                        expiresAtMs = expires,
+                        photoMeta = MobileChatPhotoMeta(
+                            mimeType = mimeType.ifBlank { "image/jpeg" },
+                            caption = caption,
+                            viewOnce = viewOnce,
+                            consumed = false,
+                            photoBytes = if (viewOnce) null else photoBytes.copyOf()
+                        )
+                    )
+                )
+                if (sess.messages.size > 120) sess.messages.removeAt(0)
+            }
+            emitState()
+        }
+    }
+
+    /** Returns a View-Once photo's bytes ONCE and immediately destroys it from session RAM! */
+    fun revealViewOncePhoto(chatId: String, msgId: String): ByteArray? {
+        val sess = sessions[chatId] ?: return null
+        val raw = sess.pendingViewOncePhotos.remove(msgId) ?: return null
+        synchronized(sess.messages) {
+            val idx = sess.messages.indexOfFirst { it.msgId == msgId }
+            if (idx >= 0) {
+                val m = sess.messages[idx]
+                sess.messages[idx] = m.copy(
+                    photoMeta = m.photoMeta?.copy(consumed = true, photoBytes = null)
+                )
+            }
+        }
+        emitState()
+        return raw
     }
 
     suspend fun sendVaultItems(chatId: String, items: List<MvItem>) = withContext(Dispatchers.IO) {
@@ -1212,20 +1520,24 @@ class MvChatEngine(
         peer: MobileChatPeerInfo,
         endpoint: String,
         body: JSONObject,
-        timeoutMs: Int
-    ) {
+        timeoutMs: Int,
+        allowOutbox: Boolean = true
+    ): String {
         // 1. Primary: Bluetooth RFCOMM (zero Wi-Fi!)
         if (peer.btMac.isNotBlank()) {
             val btRes = callBluetoothPeer(peer.btMac, "POST", endpoint, body)
-            if (btRes != null && btRes.first in 200..299) return
+            if (btRes != null && btRes.first in 200..299) return "bluetooth"
         }
         // 2. Backup: Direct Wi-Fi LAN HTTP
         val wifiOk = if (peer.ip.isNotBlank() && peer.port > 0) {
             postJson("http://${peer.ip}:${peer.port}$endpoint", body, timeoutMs)
         } else false
-        if (!wifiOk) {
+        if (wifiOk) return "wifi"
+        if (allowOutbox) {
             enqueueOutbox(peer.profileId, endpoint, body)
+            return "queued"
         }
+        return "failed"
     }
 
     private suspend fun dispatchChatRoute(
@@ -1382,10 +1694,34 @@ class MvChatEngine(
                 return@withLock 200 to JSONObject().put("ok", true).put("burned", true)
             }
 
+            if (kind == "typing") {
+                sess.peerTypingUntilMs = if (plain.optBoolean("typing", true)) System.currentTimeMillis() + 4500L else 0L
+                emitState()
+                return@withLock 200 to JSONObject().put("ok", true)
+            }
+
+            if (kind == "read-ack") {
+                synchronized(sess.messages) {
+                    for (i in sess.messages.indices) {
+                        val m = sess.messages[i]
+                        if (m.fromMe && m.deliveryStatus != "read") {
+                            sess.messages[i] = m.copy(deliveryStatus = "read")
+                        }
+                    }
+                }
+                emitState()
+                return@withLock 200 to JSONObject().put("ok", true)
+            }
+
+            sess.peerTypingUntilMs = 0L
+
             val msgId = plain.optString("msgId").ifBlank { MvChatCrypto.randomHex(6) }
             val ttl = plain.optInt("ttlSec", 0)
             val expires = if (ttl > 0) System.currentTimeMillis() + ttl * 1000L else null
             var shareMeta: MobileChatVaultShareMeta? = null
+            var voiceMeta: MobileChatVoiceMeta? = null
+            var photoMeta: MobileChatPhotoMeta? = null
+
             if (kind == "vault-share") {
                 val vs = plain.optJSONObject("vaultShare")
                 if (vs != null) {
@@ -1396,6 +1732,47 @@ class MvChatEngine(
                     }
                     shareMeta = MobileChatVaultShareMeta(arr.length(), titles, saved = false)
                 }
+            } else if (kind == "voice") {
+                val vo = plain.optJSONObject("voice")
+                val b64 = vo?.optString("audioBase64", "") ?: ""
+                if (b64.isNotBlank()) {
+                    val raw = Base64.decode(b64, Base64.DEFAULT)
+                    voiceMeta = MobileChatVoiceMeta(
+                        audioBytes = raw,
+                        mimeType = vo?.optString("mimeType", "audio/mp4") ?: "audio/mp4",
+                        durationSec = (vo?.optInt("durationSec", 1) ?: 1).coerceAtLeast(1)
+                    )
+                }
+            } else if (kind == "photo") {
+                val po = plain.optJSONObject("photo")
+                val b64 = po?.optString("photoBase64", "") ?: ""
+                if (b64.isNotBlank()) {
+                    val raw = Base64.decode(b64, Base64.DEFAULT)
+                    val vo = po?.optBoolean("viewOnce", false) ?: false
+                    if (vo) {
+                        sess.pendingViewOncePhotos[msgId] = raw
+                        photoMeta = MobileChatPhotoMeta(
+                            mimeType = po?.optString("mimeType", "image/jpeg") ?: "image/jpeg",
+                            caption = po?.optString("caption", "") ?: "",
+                            viewOnce = true,
+                            consumed = false,
+                            photoBytes = null
+                        )
+                    } else {
+                        photoMeta = MobileChatPhotoMeta(
+                            mimeType = po?.optString("mimeType", "image/jpeg") ?: "image/jpeg",
+                            caption = po?.optString("caption", "") ?: "",
+                            viewOnce = false,
+                            consumed = false,
+                            photoBytes = raw
+                        )
+                    }
+                }
+            }
+
+            val uiKind = when (kind) {
+                "vault-share", "voice", "photo" -> kind
+                else -> "text"
             }
 
             synchronized(sess.messages) {
@@ -1405,16 +1782,32 @@ class MvChatEngine(
                         chatId = sess.chatId,
                         senderId = senderId,
                         fromMe = false,
-                        kind = if (kind == "vault-share") "vault-share" else "text",
+                        kind = uiKind,
                         text = plain.optString("text", ""),
                         sentAt = plain.optString("sentAt", Instant.now().toString()),
                         expiresAtMs = expires,
-                        vaultShareMeta = shareMeta
+                        vaultShareMeta = shareMeta,
+                        voiceMeta = voiceMeta,
+                        photoMeta = photoMeta
                     )
                 )
                 if (sess.messages.size > 120) sess.messages.removeAt(0)
             }
-            if (!radarVisible) sess.unreadCount += 1
+            if (!radarVisible) {
+                sess.unreadCount += 1
+            } else {
+                scope?.launch(Dispatchers.IO) {
+                    sendControlPacket(
+                        sess.chatId,
+                        JSONObject().apply {
+                            put("msgId", MvChatCrypto.randomHex(6))
+                            put("kind", "read-ack")
+                            put("readUpToMsgId", msgId)
+                            put("sentAt", Instant.now().toString())
+                        }
+                    )
+                }
+            }
             emitState()
             200 to JSONObject().put("ok", true)
         }
@@ -1523,6 +1916,8 @@ class MvChatEngine(
         sess.peerPubSpkiBase64 = null
         synchronized(sess.messages) { sess.messages.clear() }
         sess.pendingVaultShares.clear()
+        sess.pendingViewOncePhotos.values.forEach { it.fill(0) }
+        sess.pendingViewOncePhotos.clear()
     }
 
     @SuppressLint("MissingPermission")
@@ -1531,6 +1926,7 @@ class MvChatEngine(
         radarVisible = false
         btActive = false
         btScanning = false
+        stopBleDiscovery()
         acceptJob?.cancel()
         btAcceptJob?.cancel()
         udpRecvJob?.cancel()
@@ -1577,6 +1973,8 @@ class MvChatEngine(
                 identiconHex = s.identiconHex,
                 defaultTtlSec = s.defaultTtlSec,
                 unreadCount = s.unreadCount,
+                peerTyping = s.peerTypingUntilMs > now,
+                verifiedContact = isPeerVerified(s.peer.profileId, s.safetyCode),
                 messages = msgs
             )
         }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronRight, ExternalLink, X } from 'lucide-react';
+import { ChevronRight, ExternalLink, Shield, Wifi, X } from 'lucide-react';
+import QRCode from 'qrcode';
 import type { CustomTemplate, VaultItem } from '../../shared/types';
 import { generateTotp, scorePasswordStrength } from '../../shared/totp';
 import { PixelArtifactIcon } from './PixelIcons';
@@ -28,10 +29,24 @@ export const StructuredCardViewer: React.FC<StructuredCardViewerProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [noteRawMode, setNoteRawMode] = useState(false);
   const [linkPickId, setLinkPickId] = useState('');
+  const [wifiQrUrl, setWifiQrUrl] = useState('');
 
   useEffect(() => {
     setRevealed({});
-  }, [item.id]);
+    setWifiQrUrl('');
+    if (item.kind === 'wifi' && item.wifi) {
+      const w = item.wifi;
+      const esc = (s: string) => s.replace(/([\\;,:"])/g, '\\$1');
+      const qrPayload = `WIFI:T:${w.security};S:${esc(w.ssid)};P:${esc(w.password || '')};H:${w.hidden ? 'true' : 'false'};;`;
+      QRCode.toDataURL(qrPayload, {
+        width: 240,
+        margin: 1,
+        color: { dark: '#10e87a', light: '#060c09' },
+      })
+        .then(setWifiQrUrl)
+        .catch(() => setWifiQrUrl(''));
+    }
+  }, [item.id, item.kind, item.wifi]);
 
   useEffect(() => {
     if (item.kind !== 'password' || !item.password?.totpSecret) return;
@@ -717,6 +732,139 @@ export const StructuredCardViewer: React.FC<StructuredCardViewerProps> = ({
               {item.notes}
             </div>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (item.kind === 'wifi' && item.wifi) {
+    const w = item.wifi;
+    return (
+      <div className="h-full overflow-auto p-4 flex justify-center">
+        <div className="mv-pixel-box max-w-2xl w-full h-fit p-6 space-y-5">
+          <div className="flex items-center justify-between border-b-2 border-[var(--mv-border)] pb-3">
+            <div className="flex items-center gap-3">
+              <Wifi size={28} className="text-sky-400" />
+              <div>
+                <div className="mv-font-pixel text-[10px] text-sky-400">ENCRYPTED WI-FI QR CARD</div>
+                <h2 className="text-xl font-bold text-white">{w.ssid}</h2>
+              </div>
+            </div>
+            <button className="mv-btn mv-btn-primary" onClick={onEdit}>
+              EDIT WI-FI
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+            <div className="space-y-3 mv-readable text-xs">
+              <div className="bg-black/55 border border-[var(--mv-border)] p-3">
+                <div className="text-[10px] text-[var(--mv-text-muted)]">NETWORK SSID</div>
+                <div className="mt-1 font-bold text-sm text-white">{w.ssid}</div>
+              </div>
+              <div className="bg-black/55 border border-[var(--mv-border)] p-3">
+                <div className="text-[10px] text-[var(--mv-text-muted)]">SECURITY</div>
+                <div className="mt-1 font-mono text-white">
+                  {w.security === 'nopass' ? 'Open Network' : w.security}
+                  {w.hidden ? ' · Hidden SSID' : ''}
+                </div>
+              </div>
+              {w.security !== 'nopass' && (
+                <div className="bg-black/65 border border-[var(--mv-primary)]/50 p-3 space-y-2">
+                  <div className="text-[10px] text-[var(--mv-text-muted)]">WI-FI PASSWORD</div>
+                  <div className="font-mono text-sm text-[var(--mv-primary-bright)] break-all">
+                    {revealed.wifi ? w.password : '•'.repeat(Math.max(10, w.password.length))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button className="mv-btn py-1 px-2 text-[10px]" onClick={() => toggleReveal('wifi')}>
+                      {revealed.wifi ? 'HIDE' : 'SHOW'}
+                    </button>
+                    <button
+                      className="mv-btn mv-btn-primary py-1 px-2.5 text-[10px]"
+                      onClick={() => onCopySecret(w.password, 'Wi-Fi Password')}
+                    >
+                      COPY KEY
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col items-center justify-center p-4 rounded-xl bg-black/55 border border-[var(--mv-primary)]/35 space-y-2">
+              {wifiQrUrl ? (
+                <img src={wifiQrUrl} alt="Scan to Join Wi-Fi" className="w-48 h-48 rounded-lg" />
+              ) : (
+                <div className="w-48 h-48 flex items-center justify-center text-xs text-[var(--mv-text-muted)]">
+                  Generating QR...
+                </div>
+              )}
+              <div className="text-[11px] text-[var(--mv-text-muted)] text-center">
+                Scan with any phone camera to join <strong>{w.ssid}</strong> instantly
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (item.kind === 'seed' && item.seed) {
+    const s = item.seed;
+    const isShown = Boolean(revealed.seed);
+    return (
+      <div className="h-full overflow-auto p-4 flex justify-center">
+        <div className="mv-pixel-box max-w-2xl w-full h-fit p-6 space-y-5">
+          <div className="flex items-center justify-between border-b-2 border-[var(--mv-border)] pb-3">
+            <div className="flex items-center gap-3">
+              <Shield size={28} className="text-amber-400" />
+              <div>
+                <div className="mv-font-pixel text-[10px] text-amber-400">
+                  COLD STORAGE RECOVERY SEED ({s.words.length} WORDS)
+                </div>
+                <h2 className="text-xl font-bold text-white">{s.walletName || item.title}</h2>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button className="mv-btn" onClick={() => toggleReveal('seed')}>
+                {isShown ? 'MASK WORDS' : 'REVEAL SEED'}
+              </button>
+              <button className="mv-btn mv-btn-primary" onClick={onEdit}>
+                EDIT
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {s.words.map((word, idx) => (
+              <div
+                key={idx}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-black/60 border border-white/10 font-mono text-xs"
+              >
+                <span className="text-[10px] text-[var(--mv-text-muted)] w-5 tabular-nums">
+                  {String(idx + 1).padStart(2, '0')}
+                </span>
+                <span className={isShown ? 'text-amber-200 font-semibold select-text' : 'text-white/40'}>
+                  {isShown ? word : '••••••'}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--mv-border)]">
+            <button
+              className="mv-btn mv-btn-primary text-xs"
+              onClick={() => onCopySecret(s.words.join(' '), 'Recovery Seed Phrase')}
+            >
+              COPY FULL SEED (AUTO-WIPES)
+            </button>
+            {s.passphrase && (
+              <button
+                className="mv-btn text-xs"
+                onClick={() => onCopySecret(s.passphrase!, 'BIP-39 Passphrase')}
+              >
+                COPY 25TH WORD PASSPHRASE
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

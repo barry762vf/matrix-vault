@@ -30,6 +30,7 @@ export interface KeySlotPayload {
   mvkBase64: string;
   manifestBlobId: string;
   role: VaultRole;
+  isRecovery?: boolean;
 }
 
 export type FolderIconId =
@@ -58,7 +59,16 @@ export interface VaultFolder {
   deletedAt?: string | null;
 }
 
-export type VaultItemKind = 'file' | 'person' | 'password' | 'note' | 'link' | 'custom' | 'finance';
+export type VaultItemKind =
+  | 'file'
+  | 'person'
+  | 'password'
+  | 'note'
+  | 'link'
+  | 'custom'
+  | 'finance'
+  | 'wifi'
+  | 'seed';
 
 export interface FilePayload {
   blobId: string;
@@ -152,6 +162,21 @@ export interface FinancePayload {
   dueDate?: string;
   note?: string;
   payments?: FinancePaymentEntry[];
+  receiptBlobId?: string;
+}
+
+export interface WifiPayload {
+  ssid: string;
+  password: string;
+  security: 'WPA' | 'WEP' | 'nopass';
+  hidden?: boolean;
+}
+
+export interface SeedPhrasePayload {
+  walletName: string;
+  words: string[];
+  passphrase?: string;
+  derivationPath?: string;
 }
 
 export interface CustomRecordPayload {
@@ -184,6 +209,8 @@ export interface VaultItem {
   link?: LinkPayload;
   custom?: CustomRecordPayload;
   finance?: FinancePayload;
+  wifi?: WifiPayload;
+  seed?: SeedPhrasePayload;
 }
 
 export type TemplateFieldType = 'text' | 'secret' | 'multiline' | 'url' | 'date' | 'tags';
@@ -273,6 +300,12 @@ export interface ChatProfile {
   avatarColor: string;
 }
 
+export interface VerifiedChatPeerRecord {
+  displayName: string;
+  safetyCode: string;
+  verifiedAt: string;
+}
+
 export interface VaultSettings {
   autoLockMinutes: number;
   clipboardClearSeconds: number;
@@ -292,6 +325,8 @@ export interface VaultSettings {
   operatorCallsign: string;
   trustedPeers?: TrustedSyncPeer[];
   chatProfile?: ChatProfile;
+  usdToIqdRate?: number;
+  verifiedChatPeers?: Record<string, VerifiedChatPeerRecord>;
 }
 
 export interface VaultManifest {

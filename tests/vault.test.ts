@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { VaultManager, checkSafeToRemovePath } from '../src/main/vault/vaultManager';
 import { generateSecurePassword, generateTotp, scorePasswordStrength } from '../src/shared/totp';
-import { hashFolderPin, verifyFolderPin } from '../src/shared/folderPin';
+import { hashFolderPin, hashFolderPinV1, verifyFolderPin } from '../src/shared/folderPin';
+import { parsePasswordCsvToVaultItems } from '../src/shared/passwordCsv';
 import {
   computePairProof,
   computeSafetyCode,
@@ -1046,6 +1047,137 @@ describe('MV Zero-Knowledge Crypto, Vault Engine & Safe Move/Return', () => {
       chatB.declineChat(pending3.chatId);
       await new Promise((r) => setTimeout(r, 150));
       expect(chatA.getState().sessions).toHaveLength(0);
+    } finally {
+      chatA.stop();
+      chatB.stop();
+    }
+  });
+
+  it('hardens folder PIN locks to salted PBKDF2 v2 while preserving legacy v1 compatibility', async () => {
+    const v2a = await hashFolderPin('fld-1', '4829');
+    const v2b = await hashFolderPin('fld-1', '4829');
+    expect(v2a.startsWith('v2:')).toBe(true);
+    expect(v2a).not.toBe(v2b); // Unique random salt per hash
+    expect(await verifyFolderPin('fld-1', '4829', v2a)).toBe(true);
+    expect(await verifyFolderPin('fld-1', '9999', v2a)).toBe(false);
+    expect(await verifyFolderPin('fld-2', '4829', v2a)).toBe(false);
+
+    const legacyV1 = await hashFolderPinV1('fld-legacy', '1357');
+    expect(legacyV1.length).toBe(64);
+    expect(await verifyFolderPin('fld-legacy', '1357', legacyV1)).toBe(true);
+    expect(await verifyFolderPin('fld-legacy', '0000', legacyV1)).toBe(false);
+  });
+
+  it('generates printable Emergency Recovery Keys that unlock the primary vault without breaking duress slots', async () => {
+    const root = await makeTempDir();
+    const vaultDir = path.join(root, 'recovery.mvault');
+    const manager = new VaultManager(path.join(root, 'idx.json'), 16384);
+
+    await manager.createVault(vaultDir, 'RECOVERY VAULT', 'RealMaster!2026', 'DecoyPass!2026');
+    const manifest = manager.getManifest();
+    manifest.items.push({
+      id: 'sec-rec-1',
+      kind: 'note',
+      folderId: null,
+      title: 'Top Secret Blueprint',
+      tags: [],
+      favorite: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      note: { format: 'plain', content: 'Must survive forgotten master password!' },
+    });
+    await manager.saveManifest(manifest);
+
+    // Wrong master password must fail recovery generation
+    await expect(manager.generateRecoveryKey('WrongPass')).rejects.toThrow();
+
+    const { recoveryKey } = await manager.generateRecoveryKey('RealMaster!2026');
+    expect(recoveryKey).toMatch(/^([A-Z2-9]{4}-){7}[A-Z2-9]{4}$/);
+    manager.lockVault();
+
+    // Unlock using ONLY the Emergency Recovery Key
+    const recovered = await manager.unlockVault(vaultDir, recoveryKey);
+    expect(recovered.role).toBe('primary');
+    expect(recovered.manifest.items.some((i) => i.title === 'Top Secret Blueprint')).toBe(true);
+    manager.lockVault();
+
+    // Duress decoy slot still works cleanly
+    const decoy = await manager.unlockVault(vaultDir, 'DecoyPass!2026');
+    expect(decoy.role).toBe('duress');
+    manager.lockVault();
+  });
+
+  it('imports Chrome and Bitwarden password CSV exports offline with TOTP extraction and deduplication', () => {
+    const csv = [
+      'name,url,username,password,note,totp',
+      'GitHub,https://github.com/login,neo@matrix.dev,"Str0ng,Pass!1",Primary dev,otpauth://totp/GitHub?secret=JBSWY3DPEHPK3PXP',
+      'Instagram,https://instagram.com,neo_ig,InstaPass!99,"Line 1 note",',
+      'GitHub,https://github.com/login,neo@matrix.dev,"Str0ng,Pass!1",Duplicate row,',
+    ].join('\n');
+
+    const res = parsePasswordCsvToVaultItems(csv, []);
+    expect(res.imported).toHaveLength(2);
+    expect(res.skippedDuplicates).toBe(1);
+    expect(res.imported[0].password?.password).toBe('Str0ng,Pass!1');
+    expect(res.imported[0].password?.totpSecret).toBe('JBSWY3DPEHPK3PXP');
+    expect(res.imported[0].password?.category).toBe('dev');
+    expect(res.imported[1].password?.category).toBe('social');
+
+    // Re-importing the exact same CSV skips all existing entries
+    const second = parsePasswordCsvToVaultItems(csv, res.imported);
+    expect(second.imported).toHaveLength(0);
+    expect(second.skippedDuplicates).toBe(3);
+  });
+
+  it('delivers Chat 2.0 Voice Notes, View-Once RAM-burned Photos, Typing, Read Receipts & Verified Contacts', async () => {
+    const root = await makeTempDir();
+    const mgrA = new VaultManager(path.join(root, 'a-idx.json'), 16384);
+    const mgrB = new VaultManager(path.join(root, 'b-idx.json'), 16384);
+    await mgrA.createVault(path.join(root, 'a.mvault'), 'VAULT A', 'PassA!2026');
+    await mgrB.createVault(path.join(root, 'b.mvault'), 'VAULT B', 'PassB!2026');
+
+    const chatA = new MvChatServer(mgrA, () => {});
+    const chatB = new MvChatServer(mgrB, () => {});
+    try {
+      const stateA = await chatA.start();
+      const stateB = await chatB.start();
+      expect(stateA.port).toBeGreaterThan(0);
+
+      const peerB = await chatA.discoverManualIp('127.0.0.1', stateB.port);
+      const pending = await chatA.startChatWithPeer(peerB.profileId);
+      const accepted = await chatB.acceptIncomingChat(pending.chatId);
+
+      // Verified Contact saved to encrypted manifest
+      await chatA.setVerifiedContact(peerB.profileId, peerB.displayName, accepted.safetyCode, true);
+      expect(chatA.getState().sessions[0].verifiedContact).toBe(true);
+
+      // Encrypted Voice Note
+      const fakeAudioB64 = Buffer.from('OggS-encrypted-voice-sample').toString('base64');
+      await chatA.sendVoiceNote(pending.chatId, fakeAudioB64, 'audio/webm', 4);
+      const voiceMsgB = chatB.getState().sessions[0].messages.find((m) => m.kind === 'voice');
+      expect(voiceMsgB?.voiceMeta?.durationSec).toBe(4);
+      expect(voiceMsgB?.voiceMeta?.dataUrl).toContain(fakeAudioB64);
+
+      // View-Once Encrypted Photo -> revealed ONCE, then wiped from RAM forever!
+      const fakeImgB64 = Buffer.from('JPEG-view-once-secret').toString('base64');
+      await chatA.sendPhoto(pending.chatId, fakeImgB64, 'image/jpeg', 'Secret', true);
+      const photoMsgB = chatB.getState().sessions[0].messages.find((m) => m.kind === 'photo');
+      expect(photoMsgB?.photoMeta?.viewOnce).toBe(true);
+      expect(photoMsgB?.photoMeta?.dataUrl).toBeUndefined();
+      const firstReveal = chatB.revealViewOncePhoto(pending.chatId, photoMsgB!.msgId);
+      expect(firstReveal?.dataUrl).toContain(fakeImgB64);
+      // Second reveal MUST return null (already burned from RAM!)
+      expect(chatB.revealViewOncePhoto(pending.chatId, photoMsgB!.msgId)).toBeNull();
+      expect(
+        chatB.getState().sessions[0].messages.find((m) => m.msgId === photoMsgB!.msgId)?.photoMeta
+          ?.consumed
+      ).toBe(true);
+
+      // Read receipt already fired while B was visible -> A's outgoing message shows 'read'
+      await new Promise((r) => setTimeout(r, 120));
+      expect(chatA.getState().sessions[0].messages[0].deliveryStatus).toBe('read');
+
+      await chatA.burnChat(pending.chatId);
     } finally {
       chatA.stop();
       chatB.stop();

@@ -1,15 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BadgeCheck,
   Bluetooth,
   BluetoothOff,
   Check,
+  CheckCheck,
   Clock,
   Copy,
   Edit3,
+  Eye,
+  EyeOff,
   Flame,
+  Image as ImageIcon,
   Laptop,
   Lock,
   MessageSquare,
+  Mic,
   Package,
   Paperclip,
   Plus,
@@ -19,6 +25,7 @@ import {
   Send,
   ShieldCheck,
   Smartphone,
+  Square,
   Timer,
   UserPlus,
   Wifi,
@@ -105,6 +112,16 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   const [showSharePicker, setShowSharePicker] = useState(false);
   const [shareQuery, setShareQuery] = useState('');
   const [selectedShareIds, setSelectedShareIds] = useState<string[]>([]);
+
+  // Chat 2.0: Encrypted Voice Note recorder + View-Once Photo modal
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [viewOnceNextPhoto, setViewOnceNextPhoto] = useState(true);
+  const [revealedPhotoUrl, setRevealedPhotoUrl] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceStartRef = useRef<number>(0);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const lastNoticeIdRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -398,6 +415,128 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
     onToast('Secret Chat burned & keys wiped from RAM');
   };
 
+  useEffect(() => {
+    if (!recordingVoice) return;
+    const t = setInterval(() => {
+      setRecordingSec(Math.max(1, Math.round((Date.now() - voiceStartRef.current) / 1000)));
+    }, 500);
+    return () => clearInterval(t);
+  }, [recordingVoice]);
+
+  const handleToggleVoiceRecord = async () => {
+    if (!selectedSession || selectedSession.status !== 'active') return;
+    if (recordingVoice && mediaRecorderRef.current) {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+      setRecordingVoice(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : 'audio/webm';
+      const rec = new MediaRecorder(stream, { mimeType });
+      voiceChunksRef.current = [];
+      voiceStartRef.current = Date.now();
+      setRecordingSec(1);
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        const durationSec = Math.max(1, Math.round((Date.now() - voiceStartRef.current) / 1000));
+        const blob = new Blob(voiceChunksRef.current, { type: mimeType });
+        voiceChunksRef.current = [];
+        if (blob.size < 200) return;
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const dataUrl = String(reader.result || '');
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+          if (!b64) return;
+          setSending(true);
+          try {
+            await window.mvApi.mvChatSendVoiceNote({
+              chatId: selectedSession.chatId,
+              audioBase64: b64,
+              mimeType: mimeType.split(';')[0] || 'audio/webm',
+              durationSec,
+            });
+            retroSfx.success();
+          } catch (err) {
+            retroSfx.error();
+            onToast(err instanceof Error ? err.message : 'Voice note send failed');
+          } finally {
+            setSending(false);
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setRecordingVoice(true);
+      retroSfx.click();
+    } catch {
+      onToast('Microphone permission required to send encrypted voice notes');
+    }
+  };
+
+  const handlePhotoPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedSession || selectedSession.status !== 'active') return;
+    if (file.size > 14 * 1024 * 1024) {
+      onToast('Photo must be under 14 MB for Bluetooth transfer');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      if (!b64) return;
+      setSending(true);
+      try {
+        await window.mvApi.mvChatSendPhoto({
+          chatId: selectedSession.chatId,
+          photoBase64: b64,
+          mimeType: file.type || 'image/jpeg',
+          caption: file.name,
+          viewOnce: viewOnceNextPhoto,
+        });
+        retroSfx.success();
+        onToast(viewOnceNextPhoto ? 'View-Once encrypted photo sent' : 'Encrypted photo sent');
+      } catch (err) {
+        retroSfx.error();
+        onToast(err instanceof Error ? err.message : 'Photo send failed');
+      } finally {
+        setSending(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRevealViewOnce = async (chatId: string, msgId: string) => {
+    const res = await window.mvApi.mvChatRevealViewOncePhoto({ chatId, msgId });
+    if (res?.dataUrl) {
+      setRevealedPhotoUrl(res.dataUrl);
+      retroSfx.click();
+    } else {
+      onToast('Photo already viewed & destroyed from RAM');
+    }
+  };
+
+  const handleToggleVerifyContact = async () => {
+    if (!selectedSession || selectedSession.status !== 'active') return;
+    await window.mvApi.mvChatSetVerifiedContact({
+      peerId: selectedSession.peer.profileId,
+      displayName: selectedSession.peer.displayName,
+      safetyCode: selectedSession.safetyCode,
+      verified: !selectedSession.verifiedContact,
+    });
+    retroSfx.success();
+  };
+
   const profile = state?.profile;
 
   return (
@@ -649,21 +788,32 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-semibold text-white truncate">
-                          {sess.peer.displayName}
+                        <span className="text-xs font-semibold text-white truncate flex items-center gap-1">
+                          <span className="truncate">{sess.peer.displayName}</span>
+                          {sess.verifiedContact && (
+                            <BadgeCheck size={12} className="text-emerald-400 shrink-0" />
+                          )}
                         </span>
                         <span className="text-[10px] font-mono text-emerald-300 tabular-nums shrink-0">
                           {sess.status === 'active' ? sess.safetyCode : 'Waiting...'}
                         </span>
                       </div>
                       <div className="text-[11px] text-[var(--mv-text-muted)] truncate">
-                        {last
-                          ? last.kind === 'vault-share'
-                            ? `[Vault Share] ${last.vaultShareMeta?.itemCount || 1} item(s)`
-                            : last.text
-                          : sess.status === 'pending-outgoing'
-                            ? 'Waiting for peer to accept...'
-                            : 'End-to-end encrypted'}
+                        {sess.peerTyping
+                          ? 'Typing...'
+                          : last
+                            ? last.kind === 'vault-share'
+                              ? `[Vault Share] ${last.vaultShareMeta?.itemCount || 1} item(s)`
+                              : last.kind === 'voice'
+                                ? `[Voice Note] ${last.voiceMeta?.durationSec || 1}s`
+                                : last.kind === 'photo'
+                                  ? last.photoMeta?.viewOnce
+                                    ? '[View-Once Photo]'
+                                    : '[Encrypted Photo]'
+                                  : last.text
+                            : sess.status === 'pending-outgoing'
+                              ? 'Waiting for peer to accept...'
+                              : 'End-to-end encrypted'}
                       </div>
                     </div>
                   </button>
@@ -830,6 +980,11 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-white truncate flex items-center gap-2">
                     <span>{selectedSession.peer.displayName}</span>
+                    {selectedSession.verifiedContact && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300">
+                        <BadgeCheck size={11} /> Verified
+                      </span>
+                    )}
                     <span className="text-[11px] font-mono text-[var(--mv-text-muted)]">
                       {selectedSession.peer.handle}
                     </span>
@@ -840,9 +995,11 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                     ) : (
                       <ShieldCheck size={12} />
                     )}
-                    {selectedSession.status === 'active'
-                      ? `${selectedSession.peer.transport === 'bluetooth' ? 'Bluetooth RFCOMM' : 'Local Wi-Fi'} · ECDH P-256 Ratchet · RAM-Only`
-                      : 'Waiting for peer to accept invite...'}
+                    {selectedSession.peerTyping
+                      ? `${selectedSession.peer.displayName} is typing...`
+                      : selectedSession.status === 'active'
+                        ? `${selectedSession.peer.transport === 'bluetooth' ? 'Bluetooth RFCOMM' : 'Local Wi-Fi'} · ECDH P-256 Ratchet · RAM-Only`
+                        : 'Waiting for peer to accept invite...'}
                   </div>
                 </div>
               </div>
@@ -850,20 +1007,26 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 {selectedSession.status === 'active' && (
                   <>
-                    <div
-                      className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30"
-                      title="Compare this 6-digit code & pattern with your peer to confirm zero MITM"
+                    <button
+                      type="button"
+                      onClick={handleToggleVerifyContact}
+                      className={`flex items-center gap-2 px-2.5 py-1 rounded-lg border transition-colors ${
+                        selectedSession.verifiedContact
+                          ? 'bg-emerald-500/20 border-emerald-400/55'
+                          : 'bg-emerald-500/10 border-emerald-500/30 hover:border-emerald-400/60'
+                      }`}
+                      title="Compare this 6-digit code with your peer, then click to mark Verified"
                     >
                       <SafetyIdenticon hex={selectedSession.identiconHex} size={20} />
-                      <div className="leading-tight">
-                        <div className="text-[9px] uppercase tracking-wider text-emerald-300/80">
-                          Safety Code
+                      <div className="leading-tight text-left">
+                        <div className="text-[9px] uppercase tracking-wider text-emerald-300/80 flex items-center gap-1">
+                          {selectedSession.verifiedContact ? 'Verified' : 'Verify Code'}
                         </div>
                         <div className="text-xs font-mono font-bold text-white tabular-nums">
                           {selectedSession.safetyCode}
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1 bg-black/40 border border-white/10 rounded-lg px-2 py-1">
                       <Timer size={13} className="text-amber-300" />
@@ -962,13 +1125,57 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                             </button>
                           )}
                         </div>
+                      ) : msg.kind === 'voice' && msg.voiceMeta ? (
+                        <div className="space-y-1.5 min-w-[210px]">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                            <Mic size={13} />
+                            <span>Encrypted Voice Note · {msg.voiceMeta.durationSec}s</span>
+                          </div>
+                          <audio
+                            controls
+                            src={msg.voiceMeta.dataUrl}
+                            className="h-8 w-56 max-w-full"
+                          />
+                        </div>
+                      ) : msg.kind === 'photo' && msg.photoMeta ? (
+                        <div className="space-y-1.5">
+                          {msg.photoMeta.viewOnce ? (
+                            msg.fromMe ? (
+                              <div className="flex items-center gap-2 text-xs text-amber-200 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-400/30">
+                                <EyeOff size={14} />
+                                <span>View-Once Encrypted Photo sent</span>
+                              </div>
+                            ) : msg.photoMeta.consumed ? (
+                              <div className="flex items-center gap-2 text-xs text-[var(--mv-text-muted)] italic px-2 py-1">
+                                <EyeOff size={14} />
+                                <span>View-Once photo opened &amp; destroyed</span>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRevealViewOnce(selectedSession.chatId, msg.msgId)}
+                                className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
+                              >
+                                <Eye size={14} /> Open View-Once Photo
+                              </button>
+                            )
+                          ) : msg.photoMeta.dataUrl ? (
+                            <img
+                              src={msg.photoMeta.dataUrl}
+                              alt={msg.photoMeta.caption || 'Encrypted photo'}
+                              className="max-h-64 rounded-xl border border-white/10 object-contain"
+                            />
+                          ) : (
+                            <div className="text-xs text-[var(--mv-text-muted)]">Photo unavailable</div>
+                          )}
+                        </div>
                       ) : (
                         <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words">
                           {msg.text}
                         </div>
                       )}
 
-                      <div className="flex items-center justify-end gap-2 text-[10px] font-mono text-[var(--mv-text-muted)] tabular-nums">
+                      <div className="flex items-center justify-end gap-1.5 text-[10px] font-mono text-[var(--mv-text-muted)] tabular-nums">
                         {rem && (
                           <span className="text-amber-300 flex items-center gap-0.5">
                             <Clock size={10} /> {rem}
@@ -980,6 +1187,28 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                             minute: '2-digit',
                           })}
                         </span>
+                        {msg.fromMe && (
+                          <span
+                            title={
+                              msg.deliveryStatus === 'read'
+                                ? 'Read'
+                                : msg.deliveryStatus === 'delivered'
+                                  ? 'Delivered'
+                                  : 'Queued'
+                            }
+                            className={
+                              msg.deliveryStatus === 'read'
+                                ? 'text-emerald-400'
+                                : 'text-[var(--mv-text-muted)]'
+                            }
+                          >
+                            {msg.deliveryStatus === 'sent' ? (
+                              <Check size={12} />
+                            ) : (
+                              <CheckCheck size={12} />
+                            )}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1050,11 +1279,26 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
               </div>
             )}
 
+            {/* Live Peer Typing Banner */}
+            {selectedSession.peerTyping && (
+              <div className="px-5 py-1.5 text-[11px] font-mono text-emerald-300 bg-emerald-500/5 border-t border-white/5 flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                {selectedSession.peer.displayName} is typing...
+              </div>
+            )}
+
             {/* Message Composer */}
             <form
               onSubmit={handleSendText}
               className="p-3 border-t border-[var(--mv-border)] bg-[color-mix(in_srgb,var(--mv-bg-panel)_86%,transparent)] flex items-center gap-2 shrink-0"
             >
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handlePhotoPicked}
+              />
               <button
                 type="button"
                 disabled={selectedSession.status !== 'active'}
@@ -1068,9 +1312,50 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
               >
                 <Paperclip size={16} />
               </button>
+              <button
+                type="button"
+                disabled={selectedSession.status !== 'active' || sending}
+                onClick={() => photoInputRef.current?.click()}
+                className="p-2.5 rounded-xl border bg-white/5 border-white/10 text-[var(--mv-text-muted)] hover:text-white transition-colors"
+                title={viewOnceNextPhoto ? 'Send View-Once Encrypted Photo' : 'Send Encrypted Photo'}
+              >
+                <ImageIcon size={16} />
+              </button>
+              <button
+                type="button"
+                disabled={selectedSession.status !== 'active'}
+                onClick={() => setViewOnceNextPhoto((v) => !v)}
+                className={`px-2 py-2 rounded-xl border text-[10.5px] font-mono transition-colors ${
+                  viewOnceNextPhoto
+                    ? 'bg-amber-500/15 border-amber-400/45 text-amber-200'
+                    : 'bg-white/5 border-white/10 text-[var(--mv-text-muted)]'
+                }`}
+                title="Toggle View-Once mode for sent photos"
+              >
+                1x
+              </button>
+              <button
+                type="button"
+                disabled={selectedSession.status !== 'active' || sending}
+                onClick={handleToggleVoiceRecord}
+                className={`p-2.5 rounded-xl border transition-colors flex items-center gap-1.5 ${
+                  recordingVoice
+                    ? 'bg-rose-500/25 border-rose-400 text-rose-200 animate-pulse'
+                    : 'bg-white/5 border-white/10 text-[var(--mv-text-muted)] hover:text-white'
+                }`}
+                title={recordingVoice ? 'Stop & send encrypted voice note' : 'Record encrypted voice note'}
+              >
+                {recordingVoice ? <Square size={14} /> : <Mic size={16} />}
+                {recordingVoice && <span className="text-[11px] font-mono tabular-nums">{recordingSec}s</span>}
+              </button>
               <input
                 value={draftText}
-                onChange={(e) => setDraftText(e.target.value)}
+                onChange={(e) => {
+                  setDraftText(e.target.value);
+                  if (e.target.value.trim() && selectedSession.status === 'active') {
+                    void window.mvApi.mvChatSendTyping(selectedSession.chatId);
+                  }
+                }}
                 disabled={selectedSession.status !== 'active' || sending}
                 placeholder={
                   selectedSession.status === 'active'
@@ -1087,6 +1372,30 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                 <Send size={14} /> Send
               </button>
             </form>
+
+            {/* View-Once Photo Ephemeral Modal (Destroyed from RAM on Close) */}
+            {revealedPhotoUrl && (
+              <div
+                className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-6 gap-4"
+                onClick={() => setRevealedPhotoUrl(null)}
+              >
+                <div className="text-xs font-mono text-amber-300 flex items-center gap-2">
+                  <EyeOff size={14} /> View-Once Photo — already wiped from session RAM (click anywhere to close)
+                </div>
+                <img
+                  src={revealedPhotoUrl}
+                  alt="View-Once Encrypted Photo"
+                  className="max-h-[78vh] max-w-[88vw] rounded-2xl border border-amber-400/40 object-contain"
+                />
+                <button
+                  type="button"
+                  onClick={() => setRevealedPhotoUrl(null)}
+                  className="mv-btn mv-btn-primary px-4 py-1.5 text-xs"
+                >
+                  Close &amp; Destroy
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

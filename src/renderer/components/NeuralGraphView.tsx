@@ -55,6 +55,8 @@ const NODE_COLORS: Record<GraphNode['nodeType'], string> = {
   person: '#38bdf8',
   password: '#f59e0b',
   finance: '#34d399',
+  wifi: '#38bdf8',
+  seed: '#f59e0b',
   note: '#22d3ee',
   link: '#60a5fa',
   custom: '#c084fc',

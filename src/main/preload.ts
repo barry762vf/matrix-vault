@@ -33,6 +33,8 @@ const api: MvElectronApi = {
     ipcRenderer.invoke('mv:changePassword', { currentPassword, newPassword }),
   configureDuressPassword: (masterPassword, duressPassword) =>
     ipcRenderer.invoke('mv:configureDuressPassword', { masterPassword, duressPassword }),
+  generateRecoveryKey: (masterPassword) =>
+    ipcRenderer.invoke('mv:generateRecoveryKey', { masterPassword }),
   runIntegrityAudit: () => ipcRenderer.invoke('mv:runIntegrityAudit'),
   getMemoryTelemetry: () => ipcRenderer.invoke('mv:getMemoryTelemetry'),
   trimMemory: () => ipcRenderer.invoke('mv:trimMemory'),
@@ -111,6 +113,11 @@ const api: MvElectronApi = {
   mvChatAccept: (chatId) => ipcRenderer.invoke('mv:chatAccept', chatId),
   mvChatDecline: (chatId) => ipcRenderer.invoke('mv:chatDecline', chatId),
   mvChatSendText: (args) => ipcRenderer.invoke('mv:chatSendText', args),
+  mvChatSendTyping: (chatId) => ipcRenderer.invoke('mv:chatSendTyping', chatId),
+  mvChatSendVoiceNote: (args) => ipcRenderer.invoke('mv:chatSendVoiceNote', args),
+  mvChatSendPhoto: (args) => ipcRenderer.invoke('mv:chatSendPhoto', args),
+  mvChatRevealViewOncePhoto: (args) => ipcRenderer.invoke('mv:chatRevealViewOncePhoto', args),
+  mvChatSetVerifiedContact: (args) => ipcRenderer.invoke('mv:chatSetVerifiedContact', args),
   mvChatSendVaultItems: (args) => ipcRenderer.invoke('mv:chatSendVaultItems', args),
   mvChatSaveSharedItems: (args) => ipcRenderer.invoke('mv:chatSaveSharedItems', args),
   mvChatSetTtl: (args) => ipcRenderer.invoke('mv:chatSetTtl', args),

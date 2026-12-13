@@ -1,5 +1,14 @@
 package com.mv.vault.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaDataSource
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,22 +38,30 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothDisabled
-import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,18 +87,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import com.mv.vault.data.MvItem
 import com.mv.vault.data.MvManifest
 import com.mv.vault.sync.MobileChatSessionSnapshot
 import com.mv.vault.sync.MvChatEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -187,6 +212,23 @@ fun SecretChatMobileScreen(
             onBack = { activeChatId = null },
             onSendText = { txt ->
                 engine.sendTextMessage(openSession.chatId, txt)
+            },
+            onTyping = { engine.sendTyping(openSession.chatId) },
+            onSendVoiceNote = { bytes, mime, dur ->
+                engine.sendVoiceNote(openSession.chatId, bytes, mime, dur)
+            },
+            onSendPhoto = { bytes, mime, cap, viewOnce ->
+                engine.sendPhoto(openSession.chatId, bytes, mime, cap, viewOnce)
+            },
+            onRevealViewOnce = { msgId ->
+                engine.revealViewOncePhoto(openSession.chatId, msgId)
+            },
+            onToggleVerify = {
+                engine.toggleVerifyContact(
+                    openSession.peer.profileId,
+                    openSession.peer.displayName,
+                    openSession.safetyCode
+                )
             },
             onSendItems = { chosen ->
                 engine.sendVaultItems(openSession.chatId, chosen)
@@ -380,7 +422,7 @@ fun SecretChatMobileScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
                         shape = RoundedCornerShape(11.dp)
                     ) {
-                        Icon(Icons.Default.BluetoothSearching, null, modifier = Modifier.size(17.dp))
+                        Icon(Icons.AutoMirrored.Filled.BluetoothSearching, null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             if (!hasBluetoothPermission) "Enable Bluetooth Search"
@@ -803,18 +845,175 @@ private fun MobileSecretChatThread(
     nowMs: Long,
     onBack: () -> Unit,
     onSendText: suspend (String) -> Unit,
+    onTyping: () -> Unit,
+    onSendVoiceNote: suspend (ByteArray, String, Int) -> Unit,
+    onSendPhoto: suspend (ByteArray, String, String, Boolean) -> Unit,
+    onRevealViewOnce: (String) -> ByteArray?,
+    onToggleVerify: () -> Unit,
     onSendItems: suspend (List<MvItem>) -> Unit,
     onSaveShared: (String) -> Unit,
     onSetTtl: (Int) -> Unit,
     onBurn: () -> Unit,
     onToast: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var showVaultPicker by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var viewOncePhoto by remember { mutableStateOf(true) }
+    var revealedPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    // Voice note recording & RAM playback
+    var recordingVoice by remember { mutableStateOf(false) }
+    var recordStartMs by remember { mutableLongStateOf(0L) }
+    var recorderRef by remember { mutableStateOf<MediaRecorder?>(null) }
+    var tempVoiceFile by remember { mutableStateOf<File?>(null) }
+    var playingMsgId by remember { mutableStateOf<String?>(null) }
+    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { recorderRef?.release() } catch (_: Exception) {}
+            try { tempVoiceFile?.delete() } catch (_: Exception) {}
+            try { activePlayer?.release() } catch (_: Exception) {}
+            revealedPhotoBytes?.fill(0)
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null || session.status != "active") return@rememberLauncherForActivityResult
+        scope.launch {
+            sending = true
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes == null || bytes.isEmpty()) return@launch
+                if (bytes.size > 14 * 1024 * 1024) {
+                    onToast("Photo must be under 14 MB")
+                    return@launch
+                }
+                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                onSendPhoto(bytes, mime, "Photo", viewOncePhoto)
+                bytes.fill(0)
+                onToast(if (viewOncePhoto) "View-Once photo sent" else "Encrypted photo sent")
+            } catch (e: Exception) {
+                onToast(e.message ?: "Photo send failed")
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) onToast("Microphone permission required for voice notes")
+    }
+
+    fun toggleVoiceRecording() {
+        if (session.status != "active") return
+        if (recordingVoice) {
+            val rec = recorderRef
+            val file = tempVoiceFile
+            val dur = (((System.currentTimeMillis() - recordStartMs) / 1000L).toInt()).coerceAtLeast(1)
+            recordingVoice = false
+            recorderRef = null
+            tempVoiceFile = null
+            scope.launch {
+                sending = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        try { rec?.stop() } catch (_: Exception) {}
+                        try { rec?.release() } catch (_: Exception) {}
+                    }
+                    if (file != null && file.exists()) {
+                        val raw = withContext(Dispatchers.IO) {
+                            val b = file.readBytes()
+                            try { file.writeBytes(ByteArray(b.size.coerceAtMost(4096))) } catch (_: Exception) {}
+                            file.delete()
+                            b
+                        }
+                        if (raw.size > 200) {
+                            onSendVoiceNote(raw, "audio/mp4", dur)
+                            onToast("Encrypted voice note sent (${dur}s)")
+                        }
+                        raw.fill(0)
+                    }
+                } catch (e: Exception) {
+                    onToast(e.message ?: "Voice note failed")
+                } finally {
+                    sending = false
+                }
+            }
+            return
+        }
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        try {
+            val outFile = File(context.cacheDir, "mv_vn_${System.currentTimeMillis()}.m4a")
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioEncodingBitRate(64000)
+            rec.setAudioSamplingRate(22050)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+            recorderRef = rec
+            tempVoiceFile = outFile
+            recordStartMs = System.currentTimeMillis()
+            recordingVoice = true
+        } catch (e: Exception) {
+            onToast(e.message ?: "Microphone unavailable")
+        }
+    }
+
+    fun togglePlayVoice(msgId: String, audioBytes: ByteArray) {
+        if (playingMsgId == msgId) {
+            try { activePlayer?.stop(); activePlayer?.release() } catch (_: Exception) {}
+            activePlayer = null
+            playingMsgId = null
+            return
+        }
+        try { activePlayer?.stop(); activePlayer?.release() } catch (_: Exception) {}
+        try {
+            val mp = MediaPlayer()
+            val copy = audioBytes.copyOf()
+            mp.setDataSource(object : MediaDataSource() {
+                override fun getSize(): Long = copy.size.toLong()
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                    if (position >= copy.size) return -1
+                    val avail = minOf(size, (copy.size - position).toInt())
+                    System.arraycopy(copy, position.toInt(), buffer, offset, avail)
+                    return avail
+                }
+                override fun close() { copy.fill(0) }
+            })
+            mp.setOnCompletionListener {
+                playingMsgId = null
+                try { it.release() } catch (_: Exception) {}
+                activePlayer = null
+            }
+            mp.prepare()
+            mp.start()
+            activePlayer = mp
+            playingMsgId = msgId
+        } catch (e: Exception) {
+            onToast("Cannot play voice format on this device")
+        }
+    }
+
     val shareable = remember(manifest.items) { manifest.items.filter { it.deletedAt == null }.take(40) }
 
     // Auto-scroll smoothly whenever a new message arrives or is sent!
@@ -855,12 +1054,19 @@ private fun MobileSecretChatThread(
                         }
                         Spacer(Modifier.width(4.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(session.peer.displayName, color = palette.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(session.peer.displayName, color = palette.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (session.verifiedContact) {
+                                    Icon(Icons.Default.Verified, contentDescription = "Verified", tint = palette.primary, modifier = Modifier.size(15.dp))
+                                }
+                            }
                             Text(
-                                if (session.status == "active")
-                                    "${if (session.peer.transport == "bluetooth") "Bluetooth RFCOMM" else "Wi-Fi"} · ECDH Ratchet · RAM-Only"
-                                else "Waiting for peer to accept...",
-                                color = if (session.peer.transport == "bluetooth") palette.accent else palette.primary,
+                                when {
+                                    session.peerTyping -> "${session.peer.displayName} is typing..."
+                                    session.status == "active" -> "${if (session.peer.transport == "bluetooth") "Bluetooth RFCOMM" else "Wi-Fi"} · ECDH Ratchet · RAM-Only"
+                                    else -> "Waiting for peer to accept..."
+                                },
+                                color = if (session.peerTyping) palette.primaryBright else if (session.peer.transport == "bluetooth") palette.accent else palette.primary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -887,13 +1093,14 @@ private fun MobileSecretChatThread(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(palette.primary.copy(alpha = 0.1f))
-                                .border(1.dp, palette.primary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .background(palette.primary.copy(alpha = if (session.verifiedContact) 0.2f else 0.1f))
+                                .border(1.dp, palette.primary.copy(alpha = if (session.verifiedContact) 0.7f else 0.35f), RoundedCornerShape(8.dp))
+                                .clickable { onToggleVerify() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             MobileSafetyIdenticon(session.identiconHex, palette)
                             Text(
-                                session.safetyCode,
+                                if (session.verifiedContact) "${session.safetyCode} ✓" else session.safetyCode,
                                 color = palette.text,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
@@ -990,6 +1197,68 @@ private fun MobileSecretChatThread(
                                         )
                                     }
                                 }
+                            } else if (msg.kind == "voice" && msg.voiceMeta != null) {
+                                val vm = msg.voiceMeta
+                                val isPlaying = playingMsgId == msg.msgId
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = { togglePlayVoice(msg.msgId, vm.audioBytes) },
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(palette.primary.copy(alpha = 0.2f))
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                            contentDescription = "Play voice note",
+                                            tint = palette.primaryBright,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text("Encrypted Voice Note", color = palette.primaryBright, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                                        Text("${vm.durationSec}s · RAM playback", color = palette.muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                                    }
+                                }
+                            } else if (msg.kind == "photo" && msg.photoMeta != null) {
+                                val pm = msg.photoMeta
+                                if (pm.viewOnce) {
+                                    when {
+                                        msg.fromMe -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.VisibilityOff, null, tint = palette.amber, modifier = Modifier.size(15.dp))
+                                            Text("View-Once Encrypted Photo sent", color = palette.amber, fontSize = 12.5.sp)
+                                        }
+                                        pm.consumed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.VisibilityOff, null, tint = palette.muted, modifier = Modifier.size(15.dp))
+                                            Text("Photo opened & destroyed", color = palette.muted, fontSize = 12.sp)
+                                        }
+                                        else -> Button(
+                                            onClick = {
+                                                val raw = onRevealViewOnce(msg.msgId)
+                                                if (raw != null) revealedPhotoBytes = raw
+                                                else onToast("Already opened & destroyed")
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Visibility, null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Open View-Once Photo", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+                                } else if (pm.photoBytes != null) {
+                                    val bmp = remember(msg.msgId) {
+                                        BitmapFactory.decodeByteArray(pm.photoBytes, 0, pm.photoBytes.size)?.asImageBitmap()
+                                    }
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = pm.caption,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(10.dp))
+                                        )
+                                    }
+                                }
                             } else {
                                 Text(msg.text, color = palette.text, fontSize = 14.sp, lineHeight = 19.sp)
                             }
@@ -1010,6 +1279,15 @@ private fun MobileSecretChatThread(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 10.sp
                                 )
+                                if (msg.fromMe) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        if (msg.deliveryStatus == "sent") Icons.Default.Check else Icons.Default.DoneAll,
+                                        contentDescription = msg.deliveryStatus,
+                                        tint = if (msg.deliveryStatus == "read") palette.primary else palette.muted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1078,28 +1356,81 @@ private fun MobileSecretChatThread(
             }
         }
 
-        // Bottom Composer with IME Send Action
+        // Bottom Composer with Photo, View-Once Toggle, Voice Note, QuickShare & IME Send
         Surface(color = palette.panel, border = BorderStroke(1.dp, palette.border)) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 IconButton(
                     onClick = { showVaultPicker = !showVaultPicker },
-                    enabled = session.status == "active" && !sending
+                    enabled = session.status == "active" && !sending,
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         Icons.Default.AttachFile,
                         contentDescription = "Share Vault item",
-                        tint = if (showVaultPicker) palette.primary else palette.muted
+                        tint = if (showVaultPicker) palette.primary else palette.muted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { photoPickerLauncher.launch("image/*") },
+                    enabled = session.status == "active" && !sending,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Image,
+                        contentDescription = "Send encrypted photo",
+                        tint = if (viewOncePhoto) palette.amber else palette.muted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Surface(
+                    onClick = { viewOncePhoto = !viewOncePhoto },
+                    color = if (viewOncePhoto) palette.amber.copy(alpha = 0.18f) else palette.elevated,
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, if (viewOncePhoto) palette.amber else palette.border)
+                ) {
+                    Text(
+                        "1x",
+                        color = if (viewOncePhoto) palette.amber else palette.muted,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { toggleVoiceRecording() },
+                    enabled = session.status == "active" && !sending,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        if (recordingVoice) Icons.Default.Stop else Icons.Default.Mic,
+                        contentDescription = "Voice note",
+                        tint = if (recordingVoice) palette.danger else palette.muted,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = { Text(if (session.status == "active") "Encrypted message..." else "Waiting...", fontSize = 13.sp) },
-                    enabled = session.status == "active" && !sending,
+                    onValueChange = {
+                        draft = it
+                        if (it.isNotBlank() && session.status == "active") onTyping()
+                    },
+                    placeholder = {
+                        Text(
+                            when {
+                                recordingVoice -> "Recording voice..."
+                                session.status == "active" -> "Encrypted msg..."
+                                else -> "Waiting..."
+                            },
+                            fontSize = 13.sp
+                        )
+                    },
+                    enabled = session.status == "active" && !sending && !recordingVoice,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submitDraft() }),
@@ -1107,9 +1438,65 @@ private fun MobileSecretChatThread(
                 )
                 IconButton(
                     onClick = { submitDraft() },
-                    enabled = session.status == "active" && draft.isNotBlank() && !sending
+                    enabled = session.status == "active" && draft.isNotBlank() && !sending,
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = palette.primary)
+                }
+            }
+        }
+
+        // Ephemeral View-Once Photo Dialog (destroyed from RAM on dismiss)
+        val viewBytes = revealedPhotoBytes
+        if (viewBytes != null) {
+            val bmp = remember(viewBytes) { BitmapFactory.decodeByteArray(viewBytes, 0, viewBytes.size)?.asImageBitmap() }
+            Dialog(
+                onDismissRequest = {
+                    viewBytes.fill(0)
+                    revealedPhotoBytes = null
+                },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.94f))
+                        .clickable {
+                            viewBytes.fill(0)
+                            revealedPhotoBytes = null
+                        }
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "VIEW-ONCE PHOTO · DESTROYED FROM SESSION RAM",
+                            color = palette.amber,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "View-Once Photo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).clip(RoundedCornerShape(12.dp))
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                viewBytes.fill(0)
+                                revealedPhotoBytes = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black)
+                        ) {
+                            Text("Close & Wipe", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }

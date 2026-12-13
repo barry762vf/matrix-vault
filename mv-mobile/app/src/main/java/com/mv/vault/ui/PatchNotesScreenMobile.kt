@@ -83,74 +83,83 @@ fun PatchNotesModalMobile(
 ) {
     var tab by remember { mutableStateOf("latest") }
 
-    val androidV180Guides = remember {
+    val androidV200Guides = remember {
         listOf(
             MobileFeatureGuide(
-                title = "Bluetooth-First Secret Chat (Zero Wi-Fi)",
-                tag = "NEW BLUETOOTH",
-                where = "Bottom Bar > Chat Tab > Search Nearby via Bluetooth",
+                title = "Secret Chat 2.0 + Passive BLE Discovery",
+                tag = "CHAT 2.0",
+                where = "Bottom Bar > Chat Tab",
                 steps = listOf(
-                    "Secret Chat now searches nearby phones & PCs and delivers encrypted messages & Vault QuickShare over Bluetooth RFCOMM — zero Wi-Fi or router needed.",
-                    "Tap Search Nearby via Bluetooth to discover both paired and nearby devices automatically.",
-                    "Tap Connect on any Bluetooth device (or scan a QR code) to start a forward-secret chat."
+                    "Android now advertises and scans silently over low-power BLE for instant nearby MV phone discovery alongside Bluetooth RFCOMM.",
+                    "Record & play encrypted Voice Notes, send View-Once 1x Photos (wiped from RAM on close), see Typing status & ✓✓ Read Receipts.",
+                    "Tap the 6-digit Safety Code pill to mark trusted peers as Verified Contacts."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "MV Secret Chat · BT", "ZERO WI-FI") {
-                        Surface(color = p.accent.copy(alpha = 0.12f), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                    MiniPhoneFrame(p, "Secret Chat · BLE + RFCOMM", "VERIFIED ✓") {
+                        Surface(color = p.primary.copy(alpha = 0.14f), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Bluetooth RFCOMM ON", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text("ECDH Ratchet", color = p.primaryBright, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                Text("Voice · 1x Photo · Read ✓✓", color = p.primaryBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("BLE ON", color = p.accent, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "Visual Money, Debt & Balance Dashboard",
-                tag = "REDESIGNED",
-                where = "Bottom Bar > Money Tab",
+                title = "RAM Video/Audio Player + Chunked MVB1 Storage",
+                tag = "ZERO OOM",
+                where = "Vault Tab > Tap Any Video, Audio or PDF",
                 steps = listOf(
-                    "New Net Position hero card shows Wallet Cash, Owed to Me, and I Owe with a visual balance bar.",
-                    "Switch cleanly between currencies (IQD default, USD, SAR, EUR) and track Expenses alongside Cash & Debts.",
-                    "Tap Recent People chips and +5k / +10k / +25k / +50k chips to log records in 2 seconds."
+                    "Large files (> 1 MB) now encrypt in 1 MB streaming MVB1 chunks on background IO threads — zero crashes or freezes.",
+                    "Watch encrypted MP4/MKV videos & listen to audio inside MV via RAM MediaDataSource (zero plaintext temp files on disk).",
+                    "PDF Viewer now supports smooth pinch-to-zoom and background page rendering."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "Money & Balance", "IQD DEFAULT") {
+                    MiniPhoneFrame(p, "Encrypted Media Player", "RAM STREAM") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("CASH 250k", color = p.accent, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                            Text("+75k OWED", color = p.primary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                            Text("-25k DEBT", color = p.danger, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Row(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))) {
-                            Box(Modifier.fillMaxHeight().weight(0.6f).background(p.accent))
-                            Box(Modifier.fillMaxHeight().weight(0.28f).background(p.primary))
-                            Box(Modifier.fillMaxHeight().weight(0.12f).background(p.danger))
+                            Text("MVB1 1 MB Chunks", color = p.primary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Zero Temp Files", color = p.accent, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
                         }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "By Person Balances, Progress Bars & History",
-                tag = "SMARTER DEBTS",
-                where = "Money Tab > By Person",
+                title = "Share-to-Vault, Private Camera & Quick Settings Tile",
+                tag = "ANDROID PRO",
+                where = "System Share Sheet  |  + Create > Private Camera  |  Quick Settings",
                 steps = listOf(
-                    "Tap By Person to see your exact combined balance with each person, copy a balance statement, or Settle All in one tap.",
-                    "Every partial payment records a timestamped Payment History entry and fills a visual progress bar.",
-                    "Set Tomorrow / +7d / +30d due dates to get Due Soon & Overdue badges."
+                    "Share photos, PDFs, or files from Gallery/WhatsApp directly into 'Encrypt in MV Vault' and select multiple files at once.",
+                    "Capture documents & photos with Private Camera — encrypts directly into MV and shreds temp cache (never touches DCIM gallery).",
+                    "Add the MV Vault Quick Settings Tile to your Android shade for 1-tap launch, plus export/restore encrypted .mvbackup archives & Emergency Recovery Keys in Settings."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "By Person · Ali", "50% PAID") {
+                    MiniPhoneFrame(p, "Share Sheet + Camera + Backup", "ZERO DCIM") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Ali · 2 open entries", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            Text("+75,000 IQD", color = p.primaryBright, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Share -> MV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Private Cam", color = p.primaryBright, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(".mvbackup", color = p.amber, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                         }
-                        Row(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(p.elevated)) {
-                            Box(Modifier.fillMaxHeight().weight(0.5f).background(p.primary))
-                            Spacer(Modifier.weight(0.5f))
+                    }
+                }
+            ),
+            MobileFeatureGuide(
+                title = "Money 2.0 + CSV Password Importer & New Cards",
+                tag = "UPGRADED",
+                where = "Money Tab  |  Passwords > CSV  |  + Create",
+                steps = listOf(
+                    "Toggle Combined IQD + USD Net Worth with an editable offline rate (default 1 USD = 1,500 IQD), view the 6-Month Cashflow chart, and attach encrypted Receipt Photos.",
+                    "Tap CSV inside Passwords to import Chrome, Bitwarden, 1Password, or Apple exports in one tap.",
+                    "Create Wi-Fi QR cards and 12/24-word Crypto Seed backups right from + Create."
+                ),
+                mockup = { p ->
+                    MiniPhoneFrame(p, "Money 2.0 + CSV Import", "IQD + USD") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("1$ = 1,500 IQD", color = p.primaryBright, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("6M Chart + Receipts", color = p.muted, fontSize = 10.5.sp)
                         }
                     }
                 }
@@ -215,7 +224,7 @@ fun PatchNotesModalMobile(
                 }
 
                 if (tab == "latest") {
-                    androidV180Guides.forEach { guide ->
+                    androidV200Guides.forEach { guide ->
                         Surface(
                             color = palette.elevated.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(14.dp),
@@ -280,6 +289,9 @@ fun PatchNotesModalMobile(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Android Mobile v1.8.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("• Bluetooth-First Secret Chat (zero Wi-Fi) and redesigned Money, Debt & Balance with By Person view, progress bars, and payment history.", color = palette.muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(4.dp))
                             Text("Android Mobile v1.7.1", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                             Text("• Hardened Secret Chat ratchet safety, auto-scroll, IME Send, local timestamps, QR connect, and unread badges.", color = palette.muted, fontSize = 12.sp)
                             Spacer(Modifier.height(4.dp))

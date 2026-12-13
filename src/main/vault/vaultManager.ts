@@ -907,6 +907,7 @@ export class VaultManager {
     const blobIdsToWipe: string[] = [];
     if (removed.file?.blobId) blobIdsToWipe.push(removed.file.blobId);
     if (removed.person?.avatarBlobId) blobIdsToWipe.push(removed.person.avatarBlobId);
+    if (removed.finance?.receiptBlobId) blobIdsToWipe.push(removed.finance.receiptBlobId);
 
     for (const bid of blobIdsToWipe) {
       const bp = this.blobPath(this.session.vaultPath, bid);
@@ -1079,9 +1080,71 @@ export class VaultManager {
     );
     zeroBuffer(duressMvk);
 
-    header.slots = [header.slots[primaryIndex], duressSlot];
+    // Preserve any existing recovery slot (tagged via slotId prefix 'rec-') while replacing duress slots
+    const preservedRecoverySlots = header.slots.filter(
+      (s, i) => i !== primaryIndex && s.slotId.startsWith('rec-')
+    );
+    header.slots = [header.slots[primaryIndex], ...preservedRecoverySlots, duressSlot];
     header.updatedAt = now;
     await fs.writeFile(path.join(vaultPath, HEADER_FILE), JSON.stringify(header, null, 2), 'utf8');
+  }
+
+  /**
+   * Generates a 32-character offline Emergency Recovery Key (XXXX-XXXX-...) wrapped in
+   * an indistinguishable scrypt + AES-256-GCM key slot pointing to the primary vault MVK.
+   * Replaces any prior recovery slot. Returns the formatted key once for printing/offline storage.
+   */
+  public async generateRecoveryKey(masterPassword: string): Promise<{ recoveryKey: string }> {
+    if (!this.session) throw new Error('Vault is locked');
+    if (this.session.role !== 'primary') {
+      throw new Error('Only the primary vault session can generate a Recovery Key');
+    }
+
+    const { header, vaultPath, mvk, manifestBlobId } = this.session;
+    let verifiedPrimary = false;
+    for (const slot of header.slots) {
+      const dec = await tryDecryptKeySlot(masterPassword, slot, header.vaultId);
+      if (dec && dec.role === 'primary') {
+        verifiedPrimary = true;
+        break;
+      }
+    }
+    if (!verifiedPrimary) {
+      throw new Error('Master password verification failed');
+    }
+
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const raw = crypto.randomBytes(32);
+    const chars: string[] = [];
+    for (let i = 0; i < 32; i++) {
+      chars.push(alphabet[raw[i] % alphabet.length]);
+    }
+    zeroBuffer(raw);
+    const recoveryKey = [0, 4, 8, 12, 16, 20, 24, 28]
+      .map((i) => chars.slice(i, i + 4).join(''))
+      .join('-');
+
+    const recSlotId = `rec-${crypto.randomUUID().slice(0, 12)}`;
+    const recSlot = await createEncryptedKeySlot(
+      recoveryKey,
+      {
+        mvkBase64: mvk.toString('base64'),
+        manifestBlobId,
+        role: 'primary',
+        isRecovery: true,
+      },
+      header.vaultId,
+      this.scryptN,
+      recSlotId
+    );
+
+    header.slots = [
+      ...header.slots.filter((s) => !s.slotId.startsWith('rec-')),
+      recSlot,
+    ];
+    header.updatedAt = new Date().toISOString();
+    await fs.writeFile(path.join(vaultPath, HEADER_FILE), JSON.stringify(header, null, 2), 'utf8');
+    return { recoveryKey };
   }
 
   public async runIntegrityAudit(): Promise<IntegrityAuditReport> {

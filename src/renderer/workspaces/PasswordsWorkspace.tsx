@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Briefcase,
@@ -23,17 +23,20 @@ import {
   Star,
   Terminal,
   Trash2,
+  Upload,
   User,
   Wand2,
 } from 'lucide-react';
 import type { PasswordCategory, VaultItem } from '../../shared/types';
 import { generateSecurePassword, generateTotp, scorePasswordStrength } from '../../shared/totp';
+import { parsePasswordCsvToVaultItems } from '../../shared/passwordCsv';
 import { retroSfx } from '../audio/retroSfx';
 
 interface PasswordsWorkspaceProps {
   items: VaultItem[];
   onCopySecret: (value: string, label: string) => void;
   onNewPassword: () => void;
+  onImportPasswords?: (imported: VaultItem[], skippedDuplicates: number) => void;
   onEditItem: (item: VaultItem) => void;
   onToggleFavorite: (itemId: string) => void;
   onTrashItem: (itemId: string) => void;
@@ -103,14 +106,28 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
   items,
   onCopySecret,
   onNewPassword,
+  onImportPasswords,
   onEditItem,
   onToggleFavorite,
   onTrashItem,
 }) => {
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const passwordItems = useMemo(
     () => items.filter((i) => !i.deletedAt && i.kind === 'password' && i.password),
     [items]
   );
+
+  const handleCsvFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportPasswords) return;
+    try {
+      const text = await file.text();
+      const { imported, skippedDuplicates } = parsePasswordCsvToVaultItems(text, items);
+      onImportPasswords(imported, skippedDuplicates);
+      if (imported.length > 0) retroSfx.success();
+    } catch {}
+  };
 
   const [healthTab, setHealthTab] = useState<HealthTab>('all');
   const [catFilter, setCatFilter] = useState<'all' | PasswordCategory>('all');
@@ -243,6 +260,23 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
           <div className="flex items-center justify-between">
             <h2 className="mv-font-display text-base font-bold text-white m-0">Passwords</h2>
             <div className="flex items-center gap-1.5">
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={handleCsvFilePicked}
+              />
+              {onImportPasswords && (
+                <button
+                  type="button"
+                  className="mv-btn py-1.5 px-2 text-xs"
+                  onClick={() => csvInputRef.current?.click()}
+                  title="Import Passwords CSV (Chrome, Edge, Bitwarden, 1Password, Apple)"
+                >
+                  <Upload size={13} />
+                </button>
+              )}
               <button
                 className={`mv-btn py-1.5 px-2.5 text-xs ${showGenerator ? 'mv-btn-primary' : ''}`}
                 onClick={() => {

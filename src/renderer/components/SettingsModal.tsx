@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   EyeOff,
   KeyRound,
   Keyboard,
   Palette,
+  Printer,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -110,6 +112,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newPwd2, setNewPwd2] = useState('');
   const [verifyMaster, setVerifyMaster] = useState('');
   const [newDuress, setNewDuress] = useState('');
+  const [recMaster, setRecMaster] = useState('');
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
+  const [generatingRecovery, setGeneratingRecovery] = useState(false);
   const [quickPinState, setQuickPinState] = useState<{
     available: boolean;
     enabled: boolean;
@@ -826,6 +831,118 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Update Password
                   </button>
                 </form>
+
+                {role === 'primary' && (
+                  <div className="rounded-xl border border-[var(--mv-border)] bg-black/25 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-semibold text-white">
+                          Emergency Recovery Key
+                        </div>
+                        <div className="text-xs text-[var(--mv-text-muted)] mt-0.5">
+                          Creates a 32-character offline recovery code that unlocks your vault if
+                          you ever forget your master password. Print or store it safely offline.
+                        </div>
+                      </div>
+                    </div>
+                    {!generatedRecoveryKey ? (
+                      <form
+                        className="flex flex-col sm:flex-row gap-2.5"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setNotice(null);
+                          setGeneratingRecovery(true);
+                          try {
+                            const res = await window.mvApi.generateRecoveryKey(recMaster);
+                            setGeneratedRecoveryKey(res.recoveryKey);
+                            setRecMaster('');
+                            retroSfx.success();
+                            setNotice({
+                              type: 'ok',
+                              text: 'Emergency Recovery Key generated — copy or print it now (shown only once).',
+                            });
+                          } catch (err) {
+                            retroSfx.error();
+                            setNotice({
+                              type: 'err',
+                              text:
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Recovery key generation failed',
+                            });
+                          } finally {
+                            setGeneratingRecovery(false);
+                          }
+                        }}
+                      >
+                        <input
+                          type="password"
+                          className="mv-input flex-1"
+                          placeholder="Confirm Master Password"
+                          value={recMaster}
+                          onChange={(e) => setRecMaster(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="submit"
+                          disabled={generatingRecovery || !recMaster}
+                          className="mv-btn mv-btn-primary shrink-0"
+                        >
+                          <KeyRound size={14} />
+                          {generatingRecovery ? 'Generating...' : 'Generate Recovery Key'}
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="rounded-lg border border-emerald-400/40 bg-emerald-500/10 p-3.5 space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                          Shown Once — Save Offline Immediately
+                        </div>
+                        <div className="font-mono text-sm tracking-wider text-white bg-black/60 border border-white/10 rounded-lg px-3 py-2.5 select-all break-all">
+                          {generatedRecoveryKey}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="mv-btn mv-btn-primary py-1.5 px-3 text-xs"
+                            onClick={() => {
+                              window.mvApi.copySecret(generatedRecoveryKey, 60);
+                              retroSfx.clipSnap();
+                              setNotice({
+                                type: 'ok',
+                                text: 'Recovery Key copied (auto-clears clipboard in 60s).',
+                              });
+                            }}
+                          >
+                            <Copy size={13} /> Copy Key
+                          </button>
+                          <button
+                            type="button"
+                            className="mv-btn py-1.5 px-3 text-xs"
+                            onClick={() => {
+                              const w = window.open('', '_blank', 'width=640,height=420');
+                              if (w) {
+                                w.document.write(
+                                  `<html><head><title>MV Vault Emergency Recovery Key</title><style>body{font-family:monospace;padding:36px;background:#fff;color:#111}h1{font-size:20px;margin-bottom:8px}p{font-size:13px;color:#444}.key{font-size:18px;font-weight:700;letter-spacing:2px;border:2px solid #111;padding:18px;margin:20px 0;background:#f6f6f6;word-break:break-all}</style></head><body><h1>MV — Matrix Vault Emergency Recovery Key</h1><p>Keep this printed sheet in a physically locked location. Enter this exact key in the Master Password field to recover full vault access.</p><div class="key">${generatedRecoveryKey}</div><p>Generated: ${new Date().toISOString()}</p></body></html>`
+                                );
+                                w.document.close();
+                                w.print();
+                              }
+                            }}
+                          >
+                            <Printer size={13} /> Print Sheet
+                          </button>
+                          <button
+                            type="button"
+                            className="mv-btn mv-btn-ghost py-1.5 px-3 text-xs"
+                            onClick={() => setGeneratedRecoveryKey(null)}
+                          >
+                            I Saved It — Hide
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {role === 'primary' && (
                   <form

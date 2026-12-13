@@ -76,12 +76,57 @@ object MvVaultCrypto {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    /** Matches PC src/shared/folderPin.ts exactly */
-    fun hashFolderPin(folderId: String, pin: String): String =
-        sha256Hex("MV-FOLDER-PIN:v1:$folderId:${pin.trim()}".toByteArray(Charsets.UTF_8))
+    /**
+     * Hardened salted PBKDF2-SHA256 (100,000 iterations) folder PIN hash.
+     * Wire-identical to PC src/shared/folderPin.ts (`v2:<saltHex>:<hashHex>`) with legacy v1 fallback.
+     */
+    fun hashFolderPin(folderId: String, pin: String): String {
+        val salt = randomBytes(16)
+        val derived = deriveKek("MV-FOLDER-PIN:v2:$folderId:${pin.trim()}", salt, 100_000)
+        return "v2:${bytesToHex(salt)}:${bytesToHex(derived)}"
+    }
 
-    fun verifyFolderPin(folderId: String, pin: String, expectedHash: String): Boolean =
-        hashFolderPin(folderId, pin) == expectedHash
+    fun verifyFolderPin(folderId: String, pin: String, expectedHash: String): Boolean {
+        if (expectedHash.isBlank()) return false
+        if (expectedHash.startsWith("v2:")) {
+            val parts = expectedHash.split(":")
+            if (parts.size != 3) return false
+            val salt = hexToBytes(parts[1]) ?: return false
+            val actual = bytesToHex(deriveKek("MV-FOLDER-PIN:v2:$folderId:${pin.trim()}", salt, 100_000))
+            return constantTimeEquals(actual, parts[2].lowercase(Locale.US))
+        }
+        val legacy = sha256Hex("MV-FOLDER-PIN:v1:$folderId:${pin.trim()}".toByteArray(Charsets.UTF_8))
+        return constantTimeEquals(legacy, expectedHash.lowercase(Locale.US))
+    }
+
+    fun generateRecoveryKey(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val raw = randomBytes(32)
+        val chars = CharArray(32) { i -> alphabet[(raw[i].toInt() and 0xFF) % alphabet.length] }
+        raw.fill(0)
+        return (0 until 32 step 4).joinToString("-") { idx -> String(chars, idx, 4) }
+    }
+
+    private fun bytesToHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.isEmpty() || hex.length % 2 != 0) return null
+        return try {
+            ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
+        return diff == 0
+    }
 
     fun b64Encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
     fun b64Decode(str: String): ByteArray = Base64.decode(str, Base64.DEFAULT)

@@ -600,6 +600,12 @@ function registerIpcHandlers(): void {
       vaultManager.configureDuressPassword(args.masterPassword, args.duressPassword)
   );
 
+  ipcMain.handle(
+    'mv:generateRecoveryKey',
+    (_evt, args: { masterPassword: string }) =>
+      vaultManager.generateRecoveryKey(args.masterPassword)
+  );
+
   ipcMain.handle('mv:runIntegrityAudit', () => vaultManager.runIntegrityAudit());
 
   ipcMain.handle('mv:getMemoryTelemetry', () => {
@@ -853,6 +859,60 @@ function registerIpcHandlers(): void {
     'mv:chatSendText',
     (_evt, args: { chatId: string; text: string; ttlSec?: number }) =>
       ensureMvChatServer().sendTextMessage(args.chatId, args.text, args.ttlSec)
+  );
+  ipcMain.handle('mv:chatSendTyping', (_evt, chatId: string) =>
+    ensureMvChatServer().sendTyping(chatId)
+  );
+  ipcMain.handle(
+    'mv:chatSendVoiceNote',
+    (
+      _evt,
+      args: { chatId: string; audioBase64: string; mimeType: string; durationSec: number }
+    ) =>
+      ensureMvChatServer().sendVoiceNote(
+        args.chatId,
+        args.audioBase64,
+        args.mimeType,
+        args.durationSec
+      )
+  );
+  ipcMain.handle(
+    'mv:chatSendPhoto',
+    (
+      _evt,
+      args: {
+        chatId: string;
+        photoBase64: string;
+        mimeType: string;
+        caption?: string;
+        viewOnce: boolean;
+      }
+    ) =>
+      ensureMvChatServer().sendPhoto(
+        args.chatId,
+        args.photoBase64,
+        args.mimeType,
+        args.caption,
+        Boolean(args.viewOnce)
+      )
+  );
+  ipcMain.handle(
+    'mv:chatRevealViewOncePhoto',
+    (_evt, args: { chatId: string; msgId: string }) =>
+      ensureMvChatServer().revealViewOncePhoto(args.chatId, args.msgId)
+  );
+  ipcMain.handle(
+    'mv:chatSetVerifiedContact',
+    (
+      _evt,
+      args: { peerId: string; displayName: string; safetyCode: string; verified: boolean }
+    ) =>
+      ensureMvChatServer().setVerifiedContact(
+        args.peerId,
+        args.displayName,
+        args.safetyCode,
+        Boolean(args.verified)
+      )
   );
   ipcMain.handle(
     'mv:chatSendVaultItems',

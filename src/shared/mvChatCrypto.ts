@@ -27,13 +27,30 @@ export interface MvChatVaultSharePayload {
   blobs: Record<string, string>;
 }
 
+export interface MvChatVoicePayload {
+  audioBase64: string;
+  mimeType: string;
+  durationSec: number;
+}
+
+export interface MvChatPhotoPayload {
+  photoBase64: string;
+  mimeType: string;
+  caption?: string;
+  viewOnce?: boolean;
+}
+
 export interface MvChatPlainMessage {
   msgId: string;
-  kind: 'text' | 'vault-share' | 'burn-all';
+  kind: 'text' | 'vault-share' | 'burn-all' | 'voice' | 'photo' | 'typing' | 'read-ack';
   text?: string;
   ttlSec?: number;
   sentAt: string;
   vaultShare?: MvChatVaultSharePayload;
+  voice?: MvChatVoicePayload;
+  photo?: MvChatPhotoPayload;
+  typing?: boolean;
+  readUpToMsgId?: string;
 }
 
 export interface MvChatEncryptedPacket {

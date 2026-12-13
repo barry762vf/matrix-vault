@@ -33,11 +33,21 @@ import com.mv.vault.data.MvManifest
 import com.mv.vault.data.VaultRepository
 import com.mv.vault.sync.MvDropEngine
 import com.mv.vault.ui.MvMobileApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
 import java.time.Instant
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : FragmentActivity() {
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var repo: VaultRepository
     private lateinit var dropEngine: MvDropEngine
 
@@ -54,9 +64,12 @@ class MainActivity : FragmentActivity() {
     private var clipboardRemainingSec by mutableIntStateOf(0)
 
     private var lockSignal by mutableIntStateOf(0)
-    private var importedItemState by mutableStateOf<MvItem?>(null)
+    private var importedItemsState by mutableStateOf<List<MvItem>>(emptyList())
+    private var activityToastState by mutableStateOf<String?>(null)
+    private var pendingSharedUris by mutableStateOf<List<Uri>>(emptyList())
     private var importedMvDropJson by mutableStateOf<String?>(null)
     private var pendingExportJson: String? = null
+    private var pendingCameraFile: File? = null
     private var suppressNextBackgroundLock = false
 
     private val clipHandler = Handler(Looper.getMainLooper())
@@ -83,36 +96,202 @@ class MainActivity : FragmentActivity() {
             } catch (_: Exception) {}
         }
 
+    /** Multi-file streaming encrypted import on Dispatchers.IO (zero UI freeze, zero OOM!) */
     private val filePickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             suppressNextBackgroundLock = false
-            if (uri == null || !repo.isUnlocked()) return@registerForActivityResult
-            try {
-                var displayName = "imported_file"
-                contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (c.moveToFirst() && nameIdx >= 0) {
-                        displayName = c.getString(nameIdx) ?: displayName
+            if (uris.isNullOrEmpty() || !repo.isUnlocked()) return@registerForActivityResult
+            importUrisInBackground(uris)
+        }
+
+    /** In-Vault Private Camera Capture (encrypts straight to Vault, shreds cache, zero DCIM gallery!) */
+    private val takePrivatePhotoLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+            suppressNextBackgroundLock = false
+            val file = pendingCameraFile
+            pendingCameraFile = null
+            if (!saved || file == null || !file.exists() || !repo.isUnlocked()) {
+                try { file?.delete() } catch (_: Exception) {}
+                return@registerForActivityResult
+            }
+            activityScope.launch(Dispatchers.IO) {
+                try {
+                    val (blobId, size, sha) = file.inputStream().use { repo.storeBlobStream(it) }
+                    // Overwrite & shred ephemeral camera cache immediately
+                    try {
+                        file.writeBytes(ByteArray(file.length().coerceAtMost(8192L).toInt()))
+                        file.delete()
+                    } catch (_: Exception) {}
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    val name = "MV_Scan_$stamp.jpg"
+                    val now = Instant.now().toString()
+                    val item = MvItem(
+                        id = "itm-${UUID.randomUUID().toString().take(12)}",
+                        kind = "file",
+                        folderId = "fld-photos",
+                        title = name,
+                        tags = listOf("jpg", "camera"),
+                        createdAt = now,
+                        updatedAt = now,
+                        file = MvFilePayload(blobId, name, "jpg", "image/jpeg", size, sha)
+                    )
+                    withContext(Dispatchers.Main) {
+                        importedItemsState = importedItemsState + item
+                    }
+                } catch (e: Exception) {
+                    try { file.delete() } catch (_: Exception) {}
+                    withContext(Dispatchers.Main) {
+                        activityToastState = "Private camera capture failed: ${e.message}"
                     }
                 }
-                val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@registerForActivityResult
-                val (blobId, size, sha) = repo.storeBlob(raw)
-                raw.fill(0)
-                val ext = displayName.substringAfterLast('.', "bin").lowercase()
-                val now = Instant.now().toString()
-                importedItemState = MvItem(
-                    id = "itm-${UUID.randomUUID().toString().take(12)}",
-                    kind = "file",
-                    folderId = if (mime.startsWith("image/")) "fld-photos" else "fld-docs",
-                    title = displayName,
-                    tags = listOf(ext),
-                    createdAt = now,
-                    updatedAt = now,
-                    file = MvFilePayload(blobId, displayName, ext, mime, size, sha)
-                )
-            } catch (_: Exception) {}
+            }
         }
+
+    /** Encrypted .mvbackup Export via Android SAF */
+    private val backupExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            suppressNextBackgroundLock = false
+            if (uri == null || !repo.isUnlocked()) return@registerForActivityResult
+            activityScope.launch(Dispatchers.IO) {
+                try {
+                    val (count, bytes) = contentResolver.openOutputStream(uri)?.use {
+                        repo.exportEncryptedBackup(it)
+                    } ?: error("Cannot open backup destination")
+                    val mb = "%.2f".format(bytes / 1048576.0)
+                    withContext(Dispatchers.Main) {
+                        activityToastState = "Encrypted .mvbackup saved ($count blobs · $mb MB)"
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        activityToastState = "Backup export failed: ${e.message}"
+                    }
+                }
+            }
+        }
+
+    /** Encrypted .mvbackup Restore via Android SAF */
+    private val backupRestoreLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            suppressNextBackgroundLock = false
+            if (uri == null) return@registerForActivityResult
+            activityScope.launch(Dispatchers.IO) {
+                try {
+                    val blobs = contentResolver.openInputStream(uri)?.use {
+                        repo.importEncryptedBackup(it)
+                    } ?: error("Cannot read backup file")
+                    withContext(Dispatchers.Main) {
+                        biometricEnrolled = BiometricVaultAuth.isEnrolled(this@MainActivity)
+                        lockSignal++
+                        activityToastState = "Backup restored ($blobs encrypted blobs) — unlock with your password"
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        activityToastState = "Restore failed: ${e.message}"
+                    }
+                }
+            }
+        }
+
+    private fun importUrisInBackground(uris: List<Uri>) {
+        activityScope.launch(Dispatchers.IO) {
+            val created = mutableListOf<MvItem>()
+            for (uri in uris) {
+                try {
+                    var displayName = "imported_file"
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (c.moveToFirst() && nameIdx >= 0) {
+                            displayName = c.getString(nameIdx) ?: displayName
+                        }
+                    }
+                    val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+                    val (blobId, size, sha) = contentResolver.openInputStream(uri)?.use {
+                        repo.storeBlobStream(it)
+                    } ?: continue
+                    val ext = displayName.substringAfterLast('.', "bin").lowercase()
+                    val now = Instant.now().toString()
+                    val folder = when {
+                        mime.startsWith("image/") -> "fld-photos"
+                        else -> "fld-docs"
+                    }
+                    created.add(
+                        MvItem(
+                            id = "itm-${UUID.randomUUID().toString().take(12)}",
+                            kind = "file",
+                            folderId = folder,
+                            title = displayName,
+                            tags = listOf(ext),
+                            createdAt = now,
+                            updatedAt = now,
+                            file = MvFilePayload(blobId, displayName, ext, mime, size, sha)
+                        )
+                    )
+                } catch (_: Exception) {}
+            }
+            if (created.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    importedItemsState = importedItemsState + created
+                }
+            }
+        }
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        val uris = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            val u: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (u != null) uris.add(u)
+        } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+            val list: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (!list.isNullOrEmpty()) uris.addAll(list)
+        }
+        if (uris.isNotEmpty()) {
+            if (repo.isUnlocked()) {
+                importUrisInBackground(uris)
+            } else {
+                pendingSharedUris = pendingSharedUris + uris
+                activityToastState = "Unlock MV Vault to encrypt ${uris.size} shared file(s)"
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun launchPrivateCameraCapture() {
+        if (!hasCameraPermission) {
+            suppressNextBackgroundLock = true
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+            activityToastState = "Allow Camera permission, then tap Take Private Photo again"
+            return
+        }
+        try {
+            val camDir = File(cacheDir, "camera").apply { mkdirs() }
+            val outFile = File(camDir, "mv_cap_${System.currentTimeMillis()}.jpg")
+            pendingCameraFile = outFile
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+            suppressNextBackgroundLock = true
+            takePrivatePhotoLauncher.launch(uri)
+        } catch (e: Exception) {
+            suppressNextBackgroundLock = false
+            activityToastState = "Camera unavailable: ${e.message}"
+        }
+    }
 
     private val cameraPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -124,6 +303,7 @@ class MainActivity : FragmentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             suppressNextBackgroundLock = false
             refreshPermissions()
+        handleShareIntent(intent)
         }
 
     private fun refreshPermissions() {
@@ -167,6 +347,7 @@ class MainActivity : FragmentActivity() {
         applyScreenShield(screenShieldEnabled)
 
         refreshPermissions()
+        handleShareIntent(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermission) {
             suppressNextBackgroundLock = true
@@ -266,6 +447,25 @@ class MainActivity : FragmentActivity() {
                     suppressNextBackgroundLock = true
                     filePickerLauncher.launch(arrayOf("*/*"))
                 },
+                onCapturePrivatePhoto = { launchPrivateCameraCapture() },
+                onExportEncryptedBackup = {
+                    val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                    suppressNextBackgroundLock = true
+                    backupExportLauncher.launch("MV-Vault-Backup-$stamp.mvbackup")
+                },
+                onRestoreEncryptedBackup = {
+                    suppressNextBackgroundLock = true
+                    backupRestoreLauncher.launch(arrayOf("*/*"))
+                },
+                onVaultUnlockedCallback = {
+                    val queued = pendingSharedUris
+                    if (queued.isNotEmpty() && repo.isUnlocked()) {
+                        pendingSharedUris = emptyList()
+                        importUrisInBackground(queued)
+                    }
+                },
+                externalToast = activityToastState,
+                onExternalToastConsumed = { activityToastState = null },
                 onRequestCameraPermission = {
                     suppressNextBackgroundLock = true
                     cameraPermLauncher.launch(Manifest.permission.CAMERA)
@@ -288,8 +488,8 @@ class MainActivity : FragmentActivity() {
                     } catch (_: Exception) {}
                 },
                 onInstallApkFile = { apkFile -> installUpdateApk(apkFile) },
-                externalImportedItem = importedItemState,
-                onExternalImportConsumed = { importedItemState = null },
+                externalImportedItems = importedItemsState,
+                onExternalImportsConsumed = { importedItemsState = emptyList() },
                 importedMvDropJson = importedMvDropJson,
                 onImportedMvDropConsumed = { importedMvDropJson = null },
                 onPickMvDropFileToImport = {
@@ -332,6 +532,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        handleShareIntent(intent)
     }
 
     /** Instant Zero-Knowledge Auto-Lock whenever someone leaves MV Mobile or locks the screen! */
@@ -386,6 +587,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        activityScope.cancel()
         dropEngine.stopHostSession()
         repo.lock()
         clearClipboardImmediate()

@@ -43,9 +43,10 @@ export async function createEncryptedKeySlot(
   password: string,
   payload: KeySlotPayload,
   vaultId: string,
-  scryptN = DEFAULT_SCRYPT_N
+  scryptN = DEFAULT_SCRYPT_N,
+  customSlotId?: string
 ): Promise<EncryptedKeySlot> {
-  const slotId = crypto.randomUUID();
+  const slotId = customSlotId || crypto.randomUUID();
   const salt = crypto.randomBytes(32);
   const kdf: ScryptParams = {
     alg: 'scrypt',

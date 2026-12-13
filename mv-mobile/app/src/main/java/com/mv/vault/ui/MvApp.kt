@@ -118,12 +118,18 @@ fun MvMobileApp(
     onCopySensitive: (String, String) -> Unit,
     onClearClipboardNow: () -> Unit,
     onPickFileToImport: () -> Unit,
+    onCapturePrivatePhoto: () -> Unit = {},
+    onExportEncryptedBackup: () -> Unit = {},
+    onRestoreEncryptedBackup: () -> Unit = {},
+    onVaultUnlockedCallback: () -> Unit = {},
+    externalToast: String? = null,
+    onExternalToastConsumed: () -> Unit = {},
     onRequestCameraPermission: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onInstallApkFile: (java.io.File) -> Unit,
-    externalImportedItem: MvItem?,
-    onExternalImportConsumed: () -> Unit,
+    externalImportedItems: List<MvItem> = emptyList(),
+    onExternalImportsConsumed: () -> Unit = {},
     importedMvDropJson: String? = null,
     onImportedMvDropConsumed: () -> Unit = {},
     onPickMvDropFileToImport: () -> Unit = {},
@@ -202,10 +208,20 @@ fun MvMobileApp(
         MvAutofillVaultCache.updateFromManifest(next)
     }
 
-    // Sync Autofill RAM cache, auto-show Android Patch Notes once, & auto-check GitHub Releases on first open
+    // Sync Autofill RAM cache, process Share-Sheet queue, due-date check, patch notes, & GitHub Releases check
     LaunchedEffect(manifest != null) {
         MvAutofillVaultCache.updateFromManifest(manifest)
         if (manifest != null) {
+            onVaultUnlockedCallback()
+            // Offline Due-Date Alert on unlock for overdue / due-today debts!
+            val todayIso = java.time.LocalDate.now().toString()
+            val dueDebts = manifest!!.items.filter { it ->
+                it.deletedAt == null && it.kind == "finance" && it.finance != null && !it.finance.settled &&
+                    it.finance.dueDate.isNotBlank() && it.finance.dueDate <= todayIso
+            }
+            if (dueDebts.isNotEmpty()) {
+                showToast("${dueDebts.size} debt entry(ies) due today or overdue in Money tab")
+            }
             val seen = uiPrefs.getString("last_seen_patch_notes_android", null)
             if (seen != GitHubUpdater.CURRENT_VERSION) {
                 patchNotesAutoOpened = true
@@ -285,14 +301,25 @@ fun MvMobileApp(
         }
     }
 
-    // Consume imported file from phone gallery/documents
-    LaunchedEffect(externalImportedItem) {
-        val it = externalImportedItem
+    // Consume multi-imported files from phone gallery/documents/camera/share-sheet
+    LaunchedEffect(externalImportedItems) {
         val cur = manifest
-        if (it != null && cur != null) {
-            persist(cur.copy(items = listOf(it) + cur.items))
-            onExternalImportConsumed()
-            showToast("Encrypted \"${it.title}\" via Rust Core")
+        if (externalImportedItems.isNotEmpty() && cur != null) {
+            persist(cur.copy(items = externalImportedItems + cur.items))
+            val count = externalImportedItems.size
+            val firstTitle = externalImportedItems.first().title
+            onExternalImportsConsumed()
+            showToast(
+                if (count == 1) "Encrypted \"$firstTitle\" via Rust Core"
+                else "Encrypted $count files into MV Vault"
+            )
+        }
+    }
+
+    LaunchedEffect(externalToast) {
+        if (!externalToast.isNullOrBlank()) {
+            showToast(externalToast)
+            onExternalToastConsumed()
         }
     }
 
@@ -830,7 +857,8 @@ fun MvMobileApp(
                                         onCopyText = { txt, lbl ->
                                             onCopySensitive(txt, lbl)
                                             showToast("Copied $lbl")
-                                        }
+                                        },
+                                        repo = repo
                                     )
                                     MvTab.CHAT -> SecretChatMobileScreen(
                                         engine = chatEngine,
@@ -1229,7 +1257,7 @@ fun MvMobileApp(
                 )
             }
 
-            // Unified Creation Studio Dialog (with Folder Picker!)
+            // Unified Creation Studio Dialog (with Folder Picker & Private Camera!)
             if (showCreateStudio && currentManifest != null) {
                 CreationStudioDialogMobile(
                     folders = currentManifest.folders,
@@ -1239,6 +1267,10 @@ fun MvMobileApp(
                     onImportFile = {
                         showCreateStudio = false
                         onPickFileToImport()
+                    },
+                    onCaptureCamera = {
+                        showCreateStudio = false
+                        onCapturePrivatePhoto()
                     },
                     onSaveItem = { item ->
                         persist(currentManifest.copy(items = listOf(item) + currentManifest.items))
@@ -1585,6 +1617,9 @@ fun MvMobileApp(
                         uiPrefs.edit().putBoolean("update_notifications_enabled", next).apply()
                     },
                     onToast = { showToast(it) },
+                    onCopySensitive = onCopySensitive,
+                    onExportBackup = onExportEncryptedBackup,
+                    onRestoreBackup = onRestoreEncryptedBackup,
                     onOpenUrl = onOpenUrl,
                     onInstallApkFile = onInstallApkFile,
                     onOpenPatchNotes = {
@@ -2235,6 +2270,7 @@ private fun CreationStudioDialogMobile(
     palette: MvPalette,
     onDismiss: () -> Unit,
     onImportFile: () -> Unit,
+    onCaptureCamera: () -> Unit,
     onSaveItem: (MvItem) -> Unit,
     onCreateFolder: (MvFolder) -> Unit
 ) {
@@ -2257,10 +2293,27 @@ private fun CreationStudioDialogMobile(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("password" to "Password", "person" to "Person", "note" to "Note", "folder" to "Folder", "file" to "Import File")) { (id, lbl) ->
+                    items(
+                        listOf(
+                            "password" to "Password",
+                            "person" to "Person",
+                            "note" to "Note",
+                            "wifi" to "Wi-Fi QR",
+                            "seed" to "Crypto Seed",
+                            "folder" to "Folder",
+                            "file" to "Import Files",
+                            "camera" to "Private Camera"
+                        )
+                    ) { (id, lbl) ->
                         FilterChip(
                             selected = kind == id,
-                            onClick = { if (id == "file") onImportFile() else kind = id },
+                            onClick = {
+                                when (id) {
+                                    "file" -> onImportFile()
+                                    "camera" -> onCaptureCamera()
+                                    else -> kind = id
+                                }
+                            },
                             label = { Text(lbl, fontSize = 13.sp) }
                         )
                     }
@@ -2293,6 +2346,15 @@ private fun CreationStudioDialogMobile(
                     }
                     "folder" -> {
                         OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Optional Folder PIN (4+ chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    "wifi" -> {
+                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("Wi-Fi Network Name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = f2, onValueChange = { f2 = it }, label = { Text("Wi-Fi Password") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = f3, onValueChange = { f3 = it }, label = { Text("Security (WPA / WEP / nopass)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    "seed" -> {
+                        OutlinedTextField(value = f1, onValueChange = { f1 = it }, label = { Text("12 or 24 Seed Words (space separated)") }, minLines = 4, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = f2, onValueChange = { f2 = it }, label = { Text("Optional BIP-39 Passphrase") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                 }
 
@@ -2330,6 +2392,18 @@ private fun CreationStudioDialogMobile(
                         val item = when (kind) {
                             "password" -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "password", chosenFolderId ?: "fld-passwords", t, emptyList(), false, "", now, now, password = MvPasswordPayload(t, f1, "", f2, "", "other", f3))
                             "person" -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "person", chosenFolderId ?: "fld-people", t, emptyList(), false, "", now, now, person = MvPersonPayload(t, f1, "", listOfNotNull(f2.ifBlank { null }), listOfNotNull(f3.ifBlank { null })))
+                            "wifi" -> {
+                                val ssid = f1.trim().ifBlank { t }
+                                val sec = f3.trim().uppercase().let { if (it in listOf("WPA", "WEP", "NOPASS")) it else "WPA" }
+                                val qrStr = "WIFI:T:${if (sec == "NOPASS") "nopass" else sec};S:$ssid;P:${f2};;"
+                                MvItem("itm-${UUID.randomUUID().toString().take(12)}", "note", chosenFolderId ?: "fld-passwords", "Wi-Fi: $ssid", listOf("wifi"), false, "", now, now, note = MvNotePayload("MV-WIFI-CARD\nSSID: $ssid\nPASSWORD: $f2\nSECURITY: $sec\nQR: $qrStr", "plain"))
+                            }
+                            "seed" -> {
+                                val words = f1.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                                val numbered = words.mapIndexed { idx, w -> "${idx + 1}. $w" }.joinToString("\n")
+                                val extra = if (f2.isNotBlank()) "\n\nPassphrase: $f2" else ""
+                                MvItem("itm-${UUID.randomUUID().toString().take(12)}", "note", chosenFolderId ?: "fld-passwords", "Seed: $t", listOf("seed", "crypto"), false, "", now, now, note = MvNotePayload("MV-SEED-PHRASE (${words.size} words)\n$numbered$extra", "plain"))
+                            }
                             else -> MvItem("itm-${UUID.randomUUID().toString().take(12)}", "note", chosenFolderId ?: "fld-docs", t, emptyList(), false, "", now, now, note = MvNotePayload(f1, "markdown"))
                         }
                         onSaveItem(item)
@@ -2367,6 +2441,9 @@ private fun SettingsAndUpdaterDialog(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onToggleUpdateNotifications: (Boolean) -> Unit,
     onToast: (String) -> Unit,
+    onCopySensitive: (String, String) -> Unit,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onInstallApkFile: (java.io.File) -> Unit,
     onOpenPatchNotes: () -> Unit,
@@ -2382,6 +2459,10 @@ private fun SettingsAndUpdaterDialog(
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var updateFraction by remember { mutableFloatStateOf(0f) }
     var err by remember { mutableStateOf<String?>(null) }
+    var recMasterInput by remember { mutableStateOf("") }
+    var showRecDialog by remember { mutableStateOf(false) }
+    var generatedRecKey by remember { mutableStateOf<String?>(null) }
+    var recBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     AlertDialog(
@@ -2561,6 +2642,118 @@ private fun SettingsAndUpdaterDialog(
                     Icon(Icons.Default.Key, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Enable Android System Autofill", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Encrypted Backup Export & Restore (.mvbackup ZIP) + Emergency Recovery Key
+                HorizontalDivider(color = palette.border)
+                Text("Encrypted Vault Backup & Recovery", color = palette.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Export .mvbackup", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onRestoreBackup,
+                        border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, tint = palette.amber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Restore Backup", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+
+                if (repo.activeRole == "primary") {
+                    OutlinedButton(
+                        onClick = { showRecDialog = !showRecDialog; generatedRecKey = null },
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    ) {
+                        Icon(Icons.Default.VpnKey, contentDescription = null, tint = palette.primary, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("Generate Emergency Recovery Key", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (showRecDialog) {
+                        Surface(
+                            color = palette.bg,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (generatedRecKey == null) {
+                                    Text(
+                                        "Creates a 32-char offline recovery code that unlocks your vault if you forget your password.",
+                                        color = palette.muted,
+                                        fontSize = 11.5.sp
+                                    )
+                                    OutlinedTextField(
+                                        value = recMasterInput,
+                                        onValueChange = { recMasterInput = it },
+                                        label = { Text("Confirm Master Password") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        enabled = !recBusy && recMasterInput.isNotEmpty(),
+                                        onClick = {
+                                            scope.launch {
+                                                recBusy = true
+                                                err = null
+                                                try {
+                                                    val key = withContext(Dispatchers.IO) { repo.generateRecoveryKey(recMasterInput) }
+                                                    generatedRecKey = key
+                                                    recMasterInput = ""
+                                                    onToast("Recovery Key generated — save it offline now!")
+                                                } catch (e: Exception) {
+                                                    err = e.message ?: "Could not generate recovery key"
+                                                } finally {
+                                                    recBusy = false
+                                                }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (recBusy) "Generating..." else "Create Recovery Key", fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    Text("SHOWN ONCE — WRITE DOWN OR SAVE OFFLINE:", color = palette.amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        generatedRecKey!!,
+                                        color = palette.primaryBright,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                onCopySensitive(generatedRecKey!!, "Recovery Key")
+                                                onToast("Recovery Key copied (auto-clears in 20s)")
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Copy Key", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                                        TextButton(onClick = { generatedRecKey = null; showRecDialog = false }) {
+                                            Text("Done", color = palette.muted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Cryptographic Vault Integrity Audit

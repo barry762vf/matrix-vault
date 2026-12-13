@@ -1,6 +1,11 @@
 package com.mv.vault.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,6 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -26,12 +34,20 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.mv.vault.data.MvFinancePayload
 import com.mv.vault.data.MvFinancePayment
 import com.mv.vault.data.MvItem
+import com.mv.vault.data.VaultRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
@@ -82,8 +98,13 @@ fun FinanceWorkspaceMobile(
     onCreateItem: (MvItem) -> Unit,
     onUpdateItem: (MvItem) -> Unit,
     onDeleteItem: (String) -> Unit,
-    onCopyText: (String, String) -> Unit = { _, _ -> }
+    onCopyText: (String, String) -> Unit = { _, _ -> },
+    repo: VaultRepository? = null
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val finPrefs = remember(context) { context.getSharedPreferences("mv_finance_prefs", Context.MODE_PRIVATE) }
+
     var entryType by remember { mutableStateOf("owed-to-me") }
     var who by remember { mutableStateOf("") }
     var amountStr by remember { mutableStateOf("") }
@@ -92,6 +113,32 @@ fun FinanceWorkspaceMobile(
     var showOptional by remember { mutableStateOf(false) }
     var dueDate by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+
+    // Money 2.0: Offline USD <-> IQD Exchange Rate + Combined Net Worth + Encrypted Receipts
+    var usdToIqdRate by remember { mutableDoubleStateOf(finPrefs.getFloat("usd_iqd_rate", 1500f).toDouble()) }
+    var showRateDialog by remember { mutableStateOf(false) }
+    var showCombinedIqdUsd by remember { mutableStateOf(false) }
+    var receiptAttachItem by remember { mutableStateOf<MvItem?>(null) }
+    var receiptPreviewBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    val receiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = receiptAttachItem
+        receiptAttachItem = null
+        if (uri == null || target == null || target.finance == null || repo == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val blobId = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { repo.storeBlobStream(it).first }
+                } ?: return@launch
+                onUpdateItem(
+                    target.copy(
+                        updatedAt = Instant.now().toString(),
+                        finance = target.finance.copy(receiptBlobId = blobId)
+                    )
+                )
+            } catch (_: Exception) {}
+        }
+    }
 
     var viewMode by remember { mutableStateOf("entries") } // "entries" | "people"
     var filter by remember { mutableStateOf("all") }
@@ -123,6 +170,44 @@ fun FinanceWorkspaceMobile(
     val expenseTotal = currItems.filter { it.finance?.entryType == "expense" }
         .sumOf { it.finance!!.amount }
     val net = cashTotal + owedToMe - iOwe
+    val combinedNetIqd = remember(items, usdToIqdRate) {
+        var total = 0.0
+        for (it in items) {
+            val f = it.finance ?: continue
+            if (f.settled || f.entryType == "expense") continue
+            val c = f.currency.ifBlank { "IQD" }
+            if (c != "IQD" && c != "USD") continue
+            val rem = (f.amount - f.paidAmount).coerceAtLeast(0.0)
+            val inIqd = if (c == "USD") rem * usdToIqdRate else rem
+            total += if (f.entryType == "i-owe") -inIqd else inIqd
+        }
+        total
+    }
+    val cashflowMonths = remember(currItems) {
+        val nowYm = YearMonth.now()
+        val list = (5 downTo 0).map { offset ->
+            val ym = nowYm.minusMonths(offset.toLong())
+            val key = ym.toString()
+            val lbl = ym.month.getDisplayName(TextStyle.SHORT, Locale.US)
+            var inflow = 0.0
+            var outflow = 0.0
+            for (it in currItems) {
+                val f = it.finance ?: continue
+                if (it.createdAt.take(7) == key) {
+                    if (f.entryType == "cash" || f.entryType == "owed-to-me") inflow += f.amount
+                    else outflow += f.amount
+                }
+            }
+            Triple(lbl, inflow, outflow)
+        }
+        list
+    }
+    val maxFlow = remember(cashflowMonths) {
+        cashflowMonths.maxOfOrNull { maxOf(it.second, it.third) }?.coerceAtLeast(1.0) ?: 1.0
+    }
+    val hasFlowData = remember(cashflowMonths) {
+        cashflowMonths.any { it.second > 0.0 || it.third > 0.0 }
+    }
     val totalMag = (cashTotal + owedToMe + iOwe).coerceAtLeast(1.0)
     val cashRatio = (cashTotal / totalMag).toFloat().coerceIn(0f, 1f)
     val owedRatio = (owedToMe / totalMag).toFloat().coerceIn(0f, 1f)
@@ -196,17 +281,28 @@ fun FinanceWorkspaceMobile(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Currency Switcher Strip
-        if (activeCurrencies.size > 1) {
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(activeCurrencies) { c ->
-                        FilterChip(
-                            selected = effectiveCurr == c,
-                            onClick = { selectedCurrency = c; currency = c },
-                            label = { Text(c, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
-                        )
-                    }
+        // Currency Switcher + Offline IQD <-> USD Converter Strip
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                items(activeCurrencies) { c ->
+                    FilterChip(
+                        selected = !showCombinedIqdUsd && effectiveCurr == c,
+                        onClick = { showCombinedIqdUsd = false; selectedCurrency = c; currency = c },
+                        label = { Text(c, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = showCombinedIqdUsd,
+                        onClick = { showCombinedIqdUsd = !showCombinedIqdUsd },
+                        label = { Text("IQD+USD", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { showRateDialog = true },
+                        label = { Text("1$=${usdToIqdRate.toLong()} IQD", fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
+                    )
                 }
             }
         }
@@ -222,18 +318,34 @@ fun FinanceWorkspaceMobile(
                 Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                         Column {
-                            Text("NET POSITION ($effectiveCurr)", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                             Text(
-                                "${if (net > 0) "+" else ""}${fmtMoney(net, effectiveCurr)}",
+                                if (showCombinedIqdUsd) "COMBINED NET (IQD + USD)" else "NET POSITION ($effectiveCurr)",
+                                color = palette.muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                            val shownNet = if (showCombinedIqdUsd) combinedNetIqd else net
+                            val shownCurr = if (showCombinedIqdUsd) "IQD" else effectiveCurr
+                            Text(
+                                "${if (shownNet > 0) "+" else ""}${fmtMoney(shownNet, shownCurr)}",
                                 color = when {
-                                    net > 0 -> palette.primaryBright
-                                    net < 0 -> palette.danger
+                                    shownNet > 0 -> palette.primaryBright
+                                    shownNet < 0 -> palette.danger
                                     else -> Color.White
                                 },
                                 fontWeight = FontWeight.ExtraBold,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 21.sp
                             )
+                            val equivText = when {
+                                showCombinedIqdUsd || effectiveCurr == "IQD" -> "≈ ${fmtMoney(shownNet / usdToIqdRate, "USD")}"
+                                effectiveCurr == "USD" -> "≈ ${fmtMoney(shownNet * usdToIqdRate, "IQD")}"
+                                else -> null
+                            }
+                            if (equivText != null) {
+                                Text(equivText, color = palette.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                            }
                         }
                         Surface(
                             color = palette.elevated,
@@ -286,6 +398,39 @@ fun FinanceWorkspaceMobile(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                    }
+
+                    // 6-Month Cashflow Mini-Chart
+                    if (hasFlowData) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HorizontalDivider(color = palette.border)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("6-MONTH CASHFLOW", color = palette.muted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                                Text("Green: In · Red: Out", color = palette.muted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(54.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                cashflowMonths.forEach { (lbl, inflow, outflow) ->
+                                    val inFrac = if (inflow > 0.0) (inflow / maxFlow).toFloat().coerceIn(0.14f, 1f) else 0.05f
+                                    val outFrac = if (outflow > 0.0) (outflow / maxFlow).toFloat().coerceIn(0.14f, 1f) else 0.05f
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                                        Row(
+                                            modifier = Modifier.height(36.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            verticalAlignment = Alignment.Bottom
+                                        ) {
+                                            Box(Modifier.width(8.dp).fillMaxHeight(inFrac).clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)).background(palette.primary))
+                                            Box(Modifier.width(8.dp).fillMaxHeight(outFrac).clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)).background(palette.danger.copy(alpha = 0.85f)))
+                                        }
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(lbl, color = palette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -706,6 +851,31 @@ fun FinanceWorkspaceMobile(
                                     Icon(Icons.Default.History, contentDescription = "History", tint = palette.primary, modifier = Modifier.size(18.dp))
                                 }
                             }
+                            if (repo != null) {
+                                IconButton(
+                                    onClick = {
+                                        if (f.receiptBlobId.isNotBlank()) {
+                                            scope.launch {
+                                                try {
+                                                    val raw = withContext(Dispatchers.IO) { repo.readBlob(f.receiptBlobId) }
+                                                    receiptPreviewBytes = raw
+                                                } catch (_: Exception) {}
+                                            }
+                                        } else {
+                                            receiptAttachItem = item
+                                            receiptPicker.launch("image/*")
+                                        }
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        if (f.receiptBlobId.isNotBlank()) Icons.Default.Image else Icons.Default.AddAPhoto,
+                                        contentDescription = "Receipt photo",
+                                        tint = if (f.receiptBlobId.isNotBlank()) palette.primary else palette.muted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                             IconButton(onClick = { onCopyText(stmt, "Statement") }, modifier = Modifier.size(34.dp)) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = palette.muted, modifier = Modifier.size(17.dp))
                             }
@@ -851,5 +1021,71 @@ fun FinanceWorkspaceMobile(
                 TextButton(onClick = { editTarget = null }) { Text("Cancel", color = palette.muted) }
             }
         )
+    }
+
+    // Offline USD -> IQD Rate Editor Dialog
+    if (showRateDialog) {
+        var rInput by remember { mutableStateOf(usdToIqdRate.toLong().toString()) }
+        AlertDialog(
+            onDismissRequest = { showRateDialog = false },
+            containerColor = palette.panel,
+            title = { Text("Offline Exchange Rate", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = rInput,
+                    onValueChange = { rInput = it },
+                    label = { Text("1 USD equals how many IQD?") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val v = rInput.toDoubleOrNull()
+                        if (v != null && v > 0.0) {
+                            usdToIqdRate = v
+                            finPrefs.edit().putFloat("usd_iqd_rate", v.toFloat()).apply()
+                        }
+                        showRateDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black)
+                ) { Text("Save Rate", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRateDialog = false }) { Text("Cancel", color = palette.muted) }
+            }
+        )
+    }
+
+    // Encrypted Receipt Preview Modal (RAM-only)
+    val recBytes = receiptPreviewBytes
+    if (recBytes != null) {
+        val bmp = remember(recBytes) { BitmapFactory.decodeByteArray(recBytes, 0, recBytes.size)?.asImageBitmap() }
+        Dialog(
+            onDismissRequest = { recBytes.fill(0); receiptPreviewBytes = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { recBytes.fill(0); receiptPreviewBytes = null }
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("ENCRYPTED RECEIPT · DECRYPTED IN RAM", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    if (bmp != null) {
+                        Image(bitmap = bmp, contentDescription = "Receipt", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).clip(RoundedCornerShape(12.dp)))
+                    }
+                    Button(
+                        onClick = { recBytes.fill(0); receiptPreviewBytes = null },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black)
+                    ) { Text("Close", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
     }
 }

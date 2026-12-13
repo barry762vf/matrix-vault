@@ -187,7 +187,8 @@ data class MvFinancePayload(
     val settled: Boolean = false,
     val dueDate: String = "",
     val note: String = "",
-    val payments: List<MvFinancePayment> = emptyList()
+    val payments: List<MvFinancePayment> = emptyList(),
+    val receiptBlobId: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("entryType", entryType)
@@ -201,6 +202,7 @@ data class MvFinancePayload(
         if (payments.isNotEmpty()) {
             put("payments", JSONArray().apply { payments.forEach { put(it.toJson()) } })
         }
+        if (receiptBlobId.isNotBlank()) put("receiptBlobId", receiptBlobId)
     }
 
     companion object {
@@ -220,7 +222,8 @@ data class MvFinancePayload(
                 settled = o.optBoolean("settled", false),
                 dueDate = o.optString("dueDate"),
                 note = o.optString("note"),
-                payments = payList
+                payments = payList,
+                receiptBlobId = o.optString("receiptBlobId")
             )
         }
     }
