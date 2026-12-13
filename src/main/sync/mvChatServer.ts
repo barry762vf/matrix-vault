@@ -1,7 +1,10 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
+import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import path from 'node:path';
 import QRCode from 'qrcode';
 import {
   computeChatAuthTag,
@@ -24,6 +27,13 @@ import { getRankedLocalIpv4Addresses } from './mvDropServer';
 
 export const MV_CHAT_DISCOVERY_PORT = 45823;
 
+export interface RawBluetoothDevice {
+  name: string;
+  mac: string;
+  connected: boolean;
+  paired: boolean;
+}
+
 export interface NearbyChatPeer {
   profileId: string;
   displayName: string;
@@ -31,6 +41,8 @@ export interface NearbyChatPeer {
   bio: string;
   avatarColor: string;
   deviceType: 'pc' | 'android';
+  transport: 'bluetooth' | 'wifi';
+  btMac?: string;
   ip: string;
   port: number;
   lastSeenMs: number;
@@ -61,6 +73,8 @@ export interface ChatSessionSnapshot {
     handle: string;
     avatarColor: string;
     deviceType: 'pc' | 'android';
+    transport: 'bluetooth' | 'wifi';
+    btMac?: string;
     ip: string;
     port: number;
   };
@@ -124,6 +138,20 @@ function readSmallJson(req: http.IncomingMessage, maxBytes = 120 * 1024 * 1024):
   });
 }
 
+function resolveBtBridgeExe(): string | null {
+  if (process.platform !== 'win32') return null;
+  const candidates = [
+    path.join(process.resourcesPath || '', 'mv-bt-bridge.exe'),
+    path.join(process.cwd(), 'build', 'mv-bt-bridge.exe'),
+    path.join(__dirname, '..', '..', 'build', 'mv-bt-bridge.exe'),
+    path.join(__dirname, '..', 'build', 'mv-bt-bridge.exe'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
 function computeDirectedBroadcastAddresses(): string[] {
   const targets = new Set<string>(['255.255.255.255']);
   const ifaces = os.networkInterfaces();
@@ -144,17 +172,23 @@ function computeDirectedBroadcastAddresses(): string[] {
   return Array.from(targets);
 }
 
+function isLikelyPeripheralName(name: string): boolean {
+  return /\b(mouse|keyboard|airpods|buds|earbuds|headset|headphone|speaker|watch|band|controller|gamepad|tv|soundbar|car|jbl|sony wh|bose)\b/i.test(
+    name
+  );
+}
+
 /**
- * Hardened Offline Local-Range Secret Chat Server (`MV-CHAT-1`):
- * - Multi-interface directed subnet broadcast so Windows virtual NICs never swallow beacons.
- * - Non-destructive forward-secret ratchet + per-session async mutexes (zero corruption on retry).
- * - Reverse Outbox Pull Queue (`GET /mv-chat/pull`) so Secret Chat works 100% offline even when
- *   Windows Firewall / Kaspersky blocks inbound connections to the PC!
- * - Zero cloud servers, zero background drain when inactive.
+ * Bluetooth-First Offline Secret Chat Server (`MV-CHAT-1`):
+ * - Primary transport: Native Windows Bluetooth RFCOMM (`mv-bt-bridge.exe`, UUID `a7d93e10-4b2f-4e9c-9a18-0d6c2f7b1102`)
+ *   for 100% zero-Wi-Fi, zero-router nearby search, texting, and encrypted Vault QuickShare!
+ * - Automatic backup: Local Wi-Fi LAN + Reverse Outbox Pull Queue + QR Connect (`MVCHAT:ip:port:btMac`).
+ * - Forward-secret ECDH P-256 + HKDF-SHA256 + per-message Symmetric Ratchet + AES-256-GCM.
  */
 export class MvChatServer {
   private httpServer: http.Server | null = null;
   private udpSocket: dgram.Socket | null = null;
+  private btProcess: ChildProcess | null = null;
   private beaconTimer: NodeJS.Timeout | null = null;
   private pruneTimer: NodeJS.Timeout | null = null;
   private pullTimer: NodeJS.Timeout | null = null;
@@ -162,6 +196,11 @@ export class MvChatServer {
   private port = 0;
   private active = false;
   private radarVisible = true;
+  private btActive = false;
+  private btMac = '';
+  private btError: string | null = null;
+  private btScanning = false;
+  private btDevices: RawBluetoothDevice[] = [];
   private qrDataUrl = '';
   private lastNotice: { id: number; text: string } | null = null;
   private noticeSeq = 0;
@@ -193,7 +232,7 @@ export class MvChatServer {
       profileId: `usr-${crypto.randomBytes(6).toString('hex')}`,
       displayName: host,
       handle,
-      bio: 'Available on local Wi-Fi',
+      bio: 'Available over Bluetooth',
       avatarColor: '#10e87a',
     };
     manifest.settings.chatProfile = created;
@@ -223,6 +262,11 @@ export class MvChatServer {
   public getState(): {
     active: boolean;
     radarVisible: boolean;
+    btActive: boolean;
+    btMac: string;
+    btError: string | null;
+    btScanning: boolean;
+    btDevices: RawBluetoothDevice[];
     localIp: string;
     port: number;
     connectCode: string;
@@ -240,7 +284,10 @@ export class MvChatServer {
     }
     const ips = getRankedLocalIpv4Addresses();
     const localIp = ips[0] || '127.0.0.1';
-    const connectCode = this.active && this.port > 0 ? `MVCHAT:${localIp}:${this.port}` : '';
+    const connectCode =
+      this.active && (this.btMac || this.port > 0)
+        ? `MVCHAT:${localIp}:${this.port}:${this.btMac}`
+        : '';
     let totalUnread = 0;
     const sessionSnapshots = Array.from(this.sessions.values()).map((s) => {
       totalUnread += s.unreadCount + (s.status === 'pending-incoming' ? 1 : 0);
@@ -258,6 +305,11 @@ export class MvChatServer {
     return {
       active: this.active,
       radarVisible: this.radarVisible,
+      btActive: this.btActive,
+      btMac: this.btMac,
+      btError: this.btError,
+      btScanning: this.btScanning,
+      btDevices: this.btDevices,
       localIp,
       port: this.port,
       connectCode,
@@ -265,14 +317,14 @@ export class MvChatServer {
       totalUnread,
       lastNotice: this.lastNotice,
       profile,
-      nearbyPeers: Array.from(this.nearbyPeers.values()).sort((a, b) =>
-        a.displayName.localeCompare(b.displayName)
-      ),
+      nearbyPeers: Array.from(this.nearbyPeers.values()).sort((a, b) => {
+        if (a.transport !== b.transport) return a.transport === 'bluetooth' ? -1 : 1;
+        return a.displayName.localeCompare(b.displayName);
+      }),
       sessions: sessionSnapshots,
     };
   }
 
-  /** Pause UDP radar when user switches tabs; shut down completely only if zero chats are open. */
   public setRadarVisible(visible: boolean): void {
     this.radarVisible = visible;
     if (!visible && this.sessions.size === 0) {
@@ -293,6 +345,257 @@ export class MvChatServer {
     }
   }
 
+  private async refreshQr(): Promise<void> {
+    const localIp = getRankedLocalIpv4Addresses()[0] || '127.0.0.1';
+    const payload = `MVCHAT:${localIp}:${this.port}:${this.btMac}`;
+    try {
+      this.qrDataUrl = await QRCode.toDataURL(payload, {
+        width: 200,
+        margin: 1,
+        color: { dark: '#10e87a', light: '#060c09' },
+      });
+    } catch {
+      this.qrDataUrl = '';
+    }
+  }
+
+  private async startBluetoothServer(): Promise<void> {
+    const exe = resolveBtBridgeExe();
+    if (!exe) {
+      this.btActive = false;
+      this.btError = 'Windows Bluetooth bridge unavailable';
+      return;
+    }
+    if (this.btProcess) return;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(done, 2600);
+      try {
+        const proc = spawn(exe, ['--chat-server', String(this.port)], {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        this.btProcess = proc;
+        let buf = '';
+        proc.stdout?.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          const nl = buf.indexOf('\n');
+          if (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            try {
+              const info = JSON.parse(line);
+              if (info.ready) {
+                this.btActive = true;
+                this.btMac = String(info.btMac || '').toUpperCase();
+                this.btError = null;
+              } else {
+                this.btActive = false;
+                this.btError = String(info.error || 'Turn Bluetooth ON in Windows Settings');
+              }
+            } catch {
+              // Ignore non-JSON lines
+            }
+            clearTimeout(timer);
+            done();
+          }
+        });
+        proc.on('exit', () => {
+          if (this.btProcess === proc) {
+            this.btProcess = null;
+            this.btActive = false;
+          }
+          clearTimeout(timer);
+          done();
+        });
+        proc.on('error', () => {
+          this.btActive = false;
+          this.btError = 'Could not launch Bluetooth bridge';
+          clearTimeout(timer);
+          done();
+        });
+      } catch {
+        clearTimeout(timer);
+        done();
+      }
+    });
+  }
+
+  /** Execute an outbound Bluetooth RFCOMM RPC call to a peer's MAC address */
+  private callBluetoothPeer(
+    btMac: string,
+    method: 'GET' | 'POST',
+    endpoint: string,
+    body?: unknown,
+    timeoutMs = 5000
+  ): Promise<{ status: number; json: any }> {
+    const exe = resolveBtBridgeExe();
+    if (!exe) return Promise.reject(new Error('Bluetooth bridge unavailable'));
+    return new Promise((resolve, reject) => {
+      const proc = spawn(exe, ['--call', btMac, method, endpoint, String(timeoutMs)], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const outChunks: Buffer[] = [];
+      let errText = '';
+      const killTimer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {}
+        reject(new Error('Bluetooth request timed out'));
+      }, timeoutMs + 2500);
+
+      proc.stdout?.on('data', (c: Buffer) => outChunks.push(c));
+      proc.stderr?.on('data', (c: Buffer) => {
+        errText += c.toString('utf8');
+      });
+      proc.on('error', (e) => {
+        clearTimeout(killTimer);
+        reject(e);
+      });
+      proc.on('close', (code) => {
+        clearTimeout(killTimer);
+        if (code !== 0) {
+          reject(new Error(errText.trim() || `Bluetooth connect failed (code ${code})`));
+          return;
+        }
+        const full = Buffer.concat(outChunks).toString('utf8');
+        const nl = full.indexOf('\n');
+        if (nl < 0) {
+          reject(new Error('Malformed Bluetooth response'));
+          return;
+        }
+        const status = Number(full.slice(0, nl).trim()) || 500;
+        const rawBody = full.slice(nl + 1).trim();
+        let json: any = {};
+        try {
+          json = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          json = {};
+        }
+        resolve({ status, json });
+      });
+
+      const payload = body !== undefined ? JSON.stringify(body) : '';
+      proc.stdin?.end(payload, 'utf8');
+    });
+  }
+
+  /** Probe a specific Bluetooth MAC for an active MV Secret Chat instance */
+  public async probeBluetoothMac(btMac: string): Promise<NearbyChatPeer> {
+    if (!this.active) await this.start();
+    const cleanMac = btMac.trim().toUpperCase();
+    const { status, json } = await this.callBluetoothPeer(cleanMac, 'GET', '/mv-chat/profile', undefined, 5000);
+    if (status < 200 || status >= 300 || !json?.ok || !json?.profile?.profileId) {
+      throw new Error('MV Secret Chat is not open on that Bluetooth device');
+    }
+    const me = this.ensureProfile();
+    if (json.profile.profileId === me.profileId) {
+      throw new Error('That is this device');
+    }
+    const peer: NearbyChatPeer = {
+      profileId: String(json.profile.profileId),
+      displayName: String(json.profile.displayName || 'MV Device').slice(0, 32),
+      handle: String(json.profile.handle || '@user').slice(0, 24),
+      bio: String(json.profile.bio || '').slice(0, 60),
+      avatarColor: String(json.profile.avatarColor || '#10e87a'),
+      deviceType: json.deviceType === 'android' ? 'android' : 'pc',
+      transport: 'bluetooth',
+      btMac: cleanMac,
+      ip: String(json.localIp || ''),
+      port: Number(json.port) || 0,
+      lastSeenMs: Date.now(),
+    };
+    this.nearbyPeers.set(peer.profileId, peer);
+    for (const s of this.sessions.values()) {
+      if (s.peer.profileId === peer.profileId) {
+        s.peer.btMac = cleanMac;
+        s.peer.transport = 'bluetooth';
+      }
+    }
+    this.onUpdate();
+    return peer;
+  }
+
+  /** Scan nearby Windows Bluetooth devices & automatically discover MV Secret Chat peers */
+  public async scanBluetooth(deepInquiry = false): Promise<{
+    devices: RawBluetoothDevice[];
+    foundPeers: number;
+  }> {
+    const exe = resolveBtBridgeExe();
+    if (!exe) return { devices: [], foundPeers: 0 };
+    if (this.btScanning) {
+      return { devices: this.btDevices, foundPeers: this.nearbyPeers.size };
+    }
+    this.btScanning = true;
+    this.onUpdate();
+
+    try {
+      const devices = await new Promise<RawBluetoothDevice[]>((resolve) => {
+        const args = deepInquiry ? ['--scan', '--inquiry'] : ['--scan'];
+        const proc = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        let out = '';
+        const timer = setTimeout(() => {
+          try {
+            proc.kill();
+          } catch {}
+          resolve([]);
+        }, deepInquiry ? 12_000 : 5000);
+        proc.stdout?.on('data', (c: Buffer) => {
+          out += c.toString('utf8');
+        });
+        proc.on('close', () => {
+          clearTimeout(timer);
+          try {
+            const parsed = JSON.parse(out.trim());
+            resolve(Array.isArray(parsed) ? parsed : []);
+          } catch {
+            resolve([]);
+          }
+        });
+        proc.on('error', () => {
+          clearTimeout(timer);
+          resolve([]);
+        });
+      });
+
+      this.btDevices = devices.filter((d) => d.mac && d.mac.toUpperCase() !== this.btMac);
+      this.onUpdate();
+
+      // Probe likely phones/tablets/PCs (skip mice/headsets) in small concurrency batches
+      const candidates = this.btDevices
+        .filter((d) => !isLikelyPeripheralName(d.name))
+        .slice(0, 8);
+
+      let found = 0;
+      const batchSize = 3;
+      for (let i = 0; i < candidates.length; i += batchSize) {
+        if (!this.active) break;
+        const batch = candidates.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (dev) => {
+            try {
+              await this.probeBluetoothMac(dev.mac);
+              found += 1;
+            } catch {
+              // Device isn't currently running MV Secret Chat
+            }
+          })
+        );
+      }
+
+      return { devices: this.btDevices, foundPeers: found };
+    } finally {
+      this.btScanning = false;
+      this.onUpdate();
+    }
+  }
+
   public async start(): Promise<ReturnType<MvChatServer['getState']>> {
     this.radarVisible = true;
     if (this.active && this.httpServer) {
@@ -306,15 +609,19 @@ export class MvChatServer {
       res.setHeader('Content-Type', 'application/json');
       try {
         const remoteIp = (req.socket.remoteAddress || '').replace(/^::ffff:/, '') || '127.0.0.1';
+        const btMacHeader = String(req.headers['x-mv-bt-mac'] || '').trim().toUpperCase();
         const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
 
         if (req.method === 'GET' && urlObj.pathname === '/mv-chat/profile') {
           const p = this.ensureProfile();
+          const localIp = getRankedLocalIpv4Addresses()[0] || '127.0.0.1';
           res.end(
             JSON.stringify({
               ok: true,
               profile: p,
               deviceType: 'pc',
+              btMac: this.btMac,
+              localIp,
               port: this.port,
             })
           );
@@ -330,7 +637,7 @@ export class MvChatServer {
 
         if (req.method === 'POST' && urlObj.pathname === '/mv-chat/invite') {
           const body = await readSmallJson(req, 64 * 1024);
-          const result = this.handleIncomingInvite(body, remoteIp);
+          const result = this.handleIncomingInvite(body, remoteIp, btMacHeader);
           res.statusCode = result.status;
           res.end(JSON.stringify(result.payload));
           return;
@@ -375,23 +682,23 @@ export class MvChatServer {
     this.port = typeof addr === 'object' && addr ? addr.port : 0;
     this.active = true;
 
-    const localIp = getRankedLocalIpv4Addresses()[0] || '127.0.0.1';
-    try {
-      this.qrDataUrl = await QRCode.toDataURL(`MVCHAT:${localIp}:${this.port}`, {
-        width: 200,
-        margin: 1,
-        color: { dark: '#10e87a', light: '#060c09' },
-      });
-    } catch {
-      this.qrDataUrl = '';
+    // Start Bluetooth RFCOMM server first (primary zero-Wi-Fi transport!)
+    await this.startBluetoothServer();
+    await this.refreshQr();
+    this.startUdpDiscovery();
+
+    // Auto-run a fast non-blocking Bluetooth paired-device check right on open
+    if (this.btActive) {
+      void this.scanBluetooth(false);
     }
 
-    this.startUdpDiscovery();
     this.pruneTimer = setInterval(() => {
       const now = Date.now();
       let changed = false;
       for (const [id, p] of this.nearbyPeers) {
-        if (now - p.lastSeenMs > 18_000) {
+        // Keep Bluetooth peers around longer (60s) since BT scanning is on-demand
+        const maxAge = p.transport === 'bluetooth' ? 60_000 : 18_000;
+        if (now - p.lastSeenMs > maxAge) {
           this.nearbyPeers.delete(id);
           changed = true;
         }
@@ -409,10 +716,9 @@ export class MvChatServer {
       if (changed) this.onUpdate();
     }, 2000);
 
-    // Lightweight reverse-pull timer (1.1s) so inbound Windows Firewall NEVER blocks replies!
     this.pullTimer = setInterval(() => {
       void this.pullFromReachablePeers();
-    }, 1100);
+    }, 1500);
 
     this.onUpdate();
     return this.getState();
@@ -441,17 +747,19 @@ export class MvChatServer {
     if (!this.active || this.pulling || !this.vaultManager.isUnlocked()) return;
     const me = this.ensureProfile();
 
-    // Only poll peers we have a session with (or visible nearby peers when radar is open)
-    const targets = new Map<string, { ip: string; port: number }>();
+    const targets = new Map<string, { ip: string; port: number; btMac?: string; transport: 'bluetooth' | 'wifi' }>();
     for (const s of this.sessions.values()) {
-      if (s.peer.ip && s.peer.port > 0) {
-        targets.set(s.peer.profileId, { ip: s.peer.ip, port: s.peer.port });
-      }
+      targets.set(s.peer.profileId, {
+        ip: s.peer.ip,
+        port: s.peer.port,
+        btMac: s.peer.btMac,
+        transport: s.peer.transport,
+      });
     }
     if (this.radarVisible) {
       for (const p of this.nearbyPeers.values()) {
-        if (p.ip && p.port > 0 && !targets.has(p.profileId)) {
-          targets.set(p.profileId, { ip: p.ip, port: p.port });
+        if (!targets.has(p.profileId) && p.transport === 'wifi' && p.ip && p.port > 0) {
+          targets.set(p.profileId, { ip: p.ip, port: p.port, transport: 'wifi' });
         }
       }
     }
@@ -460,18 +768,33 @@ export class MvChatServer {
     this.pulling = true;
     try {
       await Promise.all(
-        Array.from(targets.values()).map(async ({ ip, port }) => {
+        Array.from(targets.values()).map(async (t) => {
           try {
-            const res = await fetch(
-              `http://${ip}:${port}/mv-chat/pull?forProfileId=${encodeURIComponent(me.profileId)}`,
-              { signal: AbortSignal.timeout(1800) }
-            );
-            if (!res.ok) return;
-            const data = (await res.json()) as { ok?: boolean; frames?: OutboxFrame[] };
-            if (!data.ok || !Array.isArray(data.frames) || data.frames.length === 0) return;
-            for (const frame of data.frames) {
+            let frames: OutboxFrame[] = [];
+            if (t.transport === 'bluetooth' && t.btMac) {
+              const res = await this.callBluetoothPeer(
+                t.btMac,
+                'GET',
+                `/mv-chat/pull?forProfileId=${encodeURIComponent(me.profileId)}`,
+                undefined,
+                2500
+              );
+              if (res.status >= 200 && res.status < 300 && Array.isArray(res.json?.frames)) {
+                frames = res.json.frames;
+              }
+            } else if (t.ip && t.port > 0) {
+              const res = await fetch(
+                `http://${t.ip}:${t.port}/mv-chat/pull?forProfileId=${encodeURIComponent(me.profileId)}`,
+                { signal: AbortSignal.timeout(1800) }
+              );
+              if (res.ok) {
+                const data = (await res.json()) as { ok?: boolean; frames?: OutboxFrame[] };
+                if (data.ok && Array.isArray(data.frames)) frames = data.frames;
+              }
+            }
+            for (const frame of frames) {
               if (frame.endpoint === '/mv-chat/invite') {
-                this.handleIncomingInvite(frame.body, ip);
+                this.handleIncomingInvite(frame.body, t.ip, t.btMac || '');
               } else if (frame.endpoint === '/mv-chat/accept') {
                 this.handleIncomingAccept(frame.body);
               } else if (frame.endpoint === '/mv-chat/decline') {
@@ -492,18 +815,29 @@ export class MvChatServer {
 
   private handleIncomingInvite(
     body: any,
-    remoteIp: string
+    remoteIp: string,
+    btMacHeader: string
   ): { status: number; payload: Record<string, unknown> } {
-    const { chatId, saltBase64, senderPubSpkiBase64, senderProfile, senderPort, senderDeviceType } =
-      body || {};
+    const {
+      chatId,
+      saltBase64,
+      senderPubSpkiBase64,
+      senderProfile,
+      senderPort,
+      senderDeviceType,
+      senderBtMac,
+    } = body || {};
     if (!chatId || !saltBase64 || !senderPubSpkiBase64 || !senderProfile?.profileId) {
       return { status: 400, payload: { ok: false, error: 'Invalid invite' } };
     }
-    const existing = this.sessions.get(String(chatId));
-    if (existing) {
+    if (this.sessions.has(String(chatId))) {
       return { status: 200, payload: { ok: true } };
     }
     const knownPeer = this.nearbyPeers.get(String(senderProfile.profileId));
+    const resolvedBtMac = (btMacHeader || String(senderBtMac || '') || knownPeer?.btMac || '')
+      .trim()
+      .toUpperCase();
+    const isBt = Boolean(btMacHeader || (resolvedBtMac && !Number(senderPort)));
     const resolvedPort = Number(senderPort) || knownPeer?.port || 0;
     const peer: ChatSessionSnapshot['peer'] = {
       profileId: String(senderProfile.profileId),
@@ -511,7 +845,9 @@ export class MvChatServer {
       handle: String(senderProfile.handle || '@user').slice(0, 24),
       avatarColor: String(senderProfile.avatarColor || '#10e87a'),
       deviceType: senderDeviceType === 'android' ? 'android' : 'pc',
-      ip: remoteIp || knownPeer?.ip || '127.0.0.1',
+      transport: isBt || Boolean(resolvedBtMac) ? 'bluetooth' : 'wifi',
+      btMac: resolvedBtMac || undefined,
+      ip: remoteIp !== '127.0.0.1' ? remoteIp : knownPeer?.ip || '',
       port: resolvedPort,
     };
     this.sessions.set(String(chatId), {
@@ -534,7 +870,9 @@ export class MvChatServer {
       sendQueue: Promise.resolve(),
       recvQueue: Promise.resolve(),
     });
-    this.pushNotice(`${peer.displayName} invited you to a Secret Chat`);
+    this.pushNotice(
+      `${peer.displayName} invited you over ${peer.transport === 'bluetooth' ? 'Bluetooth' : 'Wi-Fi'}`
+    );
     this.onUpdate();
     return { status: 200, payload: { ok: true } };
   }
@@ -542,12 +880,8 @@ export class MvChatServer {
   private handleIncomingAccept(body: any): { status: number; payload: Record<string, unknown> } {
     const { chatId, responderPubSpkiBase64, authTagBase64 } = body || {};
     const sess = this.sessions.get(String(chatId || ''));
-    if (!sess) {
-      return { status: 404, payload: { ok: false, error: 'Chat session not found' } };
-    }
-    if (sess.status === 'active') {
-      return { status: 200, payload: { ok: true } };
-    }
+    if (!sess) return { status: 404, payload: { ok: false, error: 'Chat session not found' } };
+    if (sess.status === 'active') return { status: 200, payload: { ok: true } };
     if (!sess.myKeyPair || !responderPubSpkiBase64) {
       return { status: 400, payload: { ok: false, error: 'Handshake state invalid' } };
     }
@@ -597,18 +931,13 @@ export class MvChatServer {
         payload: { ok: false, error: 'Secret chat is not active' },
       });
     }
-    // Serialize per-session decryption so concurrent packets never race recvSeq!
     const run = sess.recvQueue.then((): { status: number; payload: Record<string, unknown> } => {
       if (!sess.recvChainKey || sess.status !== 'active') {
         return { status: 403, payload: { ok: false, error: 'Secret chat closed' } };
       }
       if (packet.senderId !== sess.peer.profileId || packet.seq !== sess.recvSeq) {
-        return {
-          status: 409,
-          payload: { ok: false, error: 'Out-of-order or spoofed message sequence' },
-        };
+        return { status: 409, payload: { ok: false, error: 'Out-of-order or spoofed sequence' } };
       }
-      // Non-destructive ratchet step: ONLY zero old key AFTER AES-GCM authenticates!
       const { msgKey, nextChainKey } = deriveChatRatchetStep(sess.recvChainKey, packet.seq);
       let plain: MvChatPlainMessage;
       try {
@@ -653,9 +982,7 @@ export class MvChatServer {
       }
 
       sess.messages = [...sess.messages, uiMsg].slice(-120);
-      if (!this.radarVisible) {
-        sess.unreadCount += 1;
-      }
+      if (!this.radarVisible) sess.unreadCount += 1;
       this.onUpdate();
       return { status: 200, payload: { ok: true } };
     });
@@ -663,13 +990,24 @@ export class MvChatServer {
     return run;
   }
 
+  /** Bluetooth-first delivery with automatic Wi-Fi & reverse-outbox fallback! */
   private async deliverToPeer(
-    peer: { profileId: string; ip: string; port: number },
+    peer: ChatSessionSnapshot['peer'],
     endpoint: OutboxFrame['endpoint'],
     body: unknown,
     timeoutMs: number,
     allowOutboxFallback: boolean
-  ): Promise<'direct' | 'queued'> {
+  ): Promise<'bluetooth' | 'wifi' | 'queued'> {
+    // 1. Primary: Bluetooth RFCOMM (zero Wi-Fi!)
+    if (peer.btMac) {
+      try {
+        const res = await this.callBluetoothPeer(peer.btMac, 'POST', endpoint, body, timeoutMs);
+        if (res.status >= 200 && res.status < 300) return 'bluetooth';
+      } catch {
+        // Fall back to Wi-Fi LAN if available
+      }
+    }
+    // 2. Backup: Direct Wi-Fi LAN HTTP
     if (peer.ip && peer.port > 0) {
       try {
         const res = await fetch(`http://${peer.ip}:${peer.port}${endpoint}`, {
@@ -678,25 +1016,23 @@ export class MvChatServer {
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(timeoutMs),
         });
-        if (res.ok) return 'direct';
+        if (res.ok) return 'wifi';
       } catch {
-        // Fall through to reverse outbox queue if allowed
+        // Fall through to reverse outbox
       }
     }
     if (allowOutboxFallback) {
       this.enqueueOutbox(peer.profileId, endpoint, body);
       return 'queued';
     }
-    throw new Error('Could not reach peer — check Wi-Fi or allow Windows Firewall');
+    throw new Error('Could not reach peer over Bluetooth or Wi-Fi');
   }
 
   private startUdpDiscovery(): void {
     try {
       const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       this.udpSocket = sock;
-      sock.on('error', () => {
-        // Non-fatal if another local instance holds port 45823
-      });
+      sock.on('error', () => {});
       sock.on('message', (msg, rinfo) => {
         try {
           const obj = JSON.parse(msg.toString('utf8'));
@@ -707,6 +1043,7 @@ export class MvChatServer {
           const port = Number(obj.port);
           const pid = String(obj.id);
           const prev = this.nearbyPeers.get(pid);
+          const btMac = String(obj.bt || prev?.btMac || '').toUpperCase() || undefined;
           this.nearbyPeers.set(pid, {
             profileId: pid,
             displayName: String(obj.n || 'MV User').slice(0, 32),
@@ -714,38 +1051,34 @@ export class MvChatServer {
             bio: String(obj.bio || '').slice(0, 60),
             avatarColor: String(obj.c || '#10e87a'),
             deviceType: obj.d === 'android' ? 'android' : 'pc',
+            transport: prev?.transport === 'bluetooth' ? 'bluetooth' : 'wifi',
+            btMac,
             ip,
             port,
             lastSeenMs: Date.now(),
           });
-          // Keep existing session peer IP/port refreshed if peer restarted
           for (const s of this.sessions.values()) {
             if (s.peer.profileId === pid) {
               s.peer.ip = ip;
               s.peer.port = port;
+              if (btMac && !s.peer.btMac) s.peer.btMac = btMac;
             }
           }
           if (!prev || prev.ip !== ip || prev.port !== port || prev.displayName !== obj.n) {
             this.onUpdate();
           }
-        } catch {
-          // Ignore malformed UDP traffic
-        }
+        } catch {}
       });
       sock.bind(MV_CHAT_DISCOVERY_PORT, () => {
         try {
           sock.setBroadcast(true);
-        } catch {
-          // Ignore
-        }
+        } catch {}
         this.broadcastBeaconNow();
       });
       this.beaconTimer = setInterval(() => {
         if (this.radarVisible) this.broadcastBeaconNow();
       }, 3000);
-    } catch {
-      // Manual IP / QR connect still works even if UDP is restricted
-    }
+    } catch {}
   }
 
   private broadcastBeaconNow(): void {
@@ -761,6 +1094,7 @@ export class MvChatServer {
           c: me.avatarColor,
           bio: me.bio || '',
           d: 'pc',
+          bt: this.btMac,
           port: this.port,
         }),
         'utf8'
@@ -768,38 +1102,58 @@ export class MvChatServer {
       for (const bcast of computeDirectedBroadcastAddresses()) {
         try {
           this.udpSocket.send(payload, MV_CHAT_DISCOVERY_PORT, bcast);
-        } catch {
-          // Ignore individual interface errors
-        }
+        } catch {}
       }
-    } catch {
-      // Ignore broadcast errors on isolated interfaces
-    }
+    } catch {}
   }
 
-  /** Connect manually by local IP:port or `MVCHAT:ip:port` code */
+  /** Connect manually by Bluetooth MAC, IP:port, or `MVCHAT:ip:port:btMac` code */
   public async discoverManualIp(ipOrCode: string, portArg?: number): Promise<NearbyChatPeer> {
-    let cleanIp = ipOrCode.trim();
+    let raw = ipOrCode.trim();
+    // Direct Bluetooth MAC check (AA:BB:CC:DD:EE:FF)
+    if (/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(raw)) {
+      return this.probeBluetoothMac(raw);
+    }
+
+    let cleanIp = raw;
     let port = portArg || 0;
-    if (cleanIp.toUpperCase().startsWith('MVCHAT:')) {
-      const parts = cleanIp.slice(7).split(':');
-      cleanIp = (parts[0] || '').trim();
-      port = Number(parts[1] || 0);
-    } else if (cleanIp.includes(':') && !port) {
-      const parts = cleanIp.split(':');
+    let btMac = '';
+    if (raw.toUpperCase().startsWith('MVCHAT:')) {
+      const rest = raw.slice(7);
+      const firstColon = rest.indexOf(':');
+      const secondColon = firstColon >= 0 ? rest.indexOf(':', firstColon + 1) : -1;
+      cleanIp = firstColon >= 0 ? rest.slice(0, firstColon).trim() : '';
+      port =
+        firstColon >= 0
+          ? Number(secondColon >= 0 ? rest.slice(firstColon + 1, secondColon) : rest.slice(firstColon + 1)) || 0
+          : 0;
+      btMac = secondColon >= 0 ? rest.slice(secondColon + 1).trim().toUpperCase() : '';
+    } else if (raw.includes(':') && !port) {
+      const parts = raw.split(':');
       cleanIp = (parts[0] || '').trim();
       port = Number(parts[1] || 0);
     }
-    if (!cleanIp || !port) throw new Error('Enter IP:port (example 192.168.1.24:51234)');
+
+    // Try Bluetooth MAC first if present in MVCHAT code!
+    if (btMac && /^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(btMac)) {
+      try {
+        return await this.probeBluetoothMac(btMac);
+      } catch {
+        // Fall through to Wi-Fi IP if available
+      }
+    }
+
+    if (!cleanIp || !port) throw new Error('Enter Bluetooth MAC or IP:port');
 
     const res = await fetch(`http://${cleanIp}:${port}/mv-chat/profile`, {
       signal: AbortSignal.timeout(4500),
     });
-    if (!res.ok) throw new Error('Could not reach MV Secret Chat on that IP/port');
+    if (!res.ok) throw new Error('Could not reach MV Secret Chat on that address');
     const data = (await res.json()) as {
       ok?: boolean;
       profile?: ChatProfile;
       deviceType?: 'pc' | 'android';
+      btMac?: string;
       port?: number;
     };
     if (!data.ok || !data.profile?.profileId) throw new Error('Invalid peer profile response');
@@ -810,6 +1164,8 @@ export class MvChatServer {
       bio: data.profile.bio || '',
       avatarColor: data.profile.avatarColor || '#10e87a',
       deviceType: data.deviceType === 'android' ? 'android' : 'pc',
+      transport: 'wifi',
+      btMac: data.btMac || btMac || undefined,
       ip: cleanIp,
       port: data.port || port,
       lastSeenMs: Date.now(),
@@ -819,14 +1175,12 @@ export class MvChatServer {
     return peer;
   }
 
-  /** Step 1: Invite a nearby person to an offline Forward-Secret Chat */
   public async startChatWithPeer(peerId: string): Promise<ChatSessionSnapshot> {
     if (!this.active) await this.start();
     const peer = this.nearbyPeers.get(peerId);
     if (!peer) throw new Error('Person is no longer in local range');
     const me = this.ensureProfile();
 
-    // Reuse existing active or pending chat with same person if present
     for (const s of this.sessions.values()) {
       if (s.peer.profileId === peerId) {
         return this.getState().sessions.find((x) => x.chatId === s.chatId)!;
@@ -846,6 +1200,8 @@ export class MvChatServer {
         handle: peer.handle,
         avatarColor: peer.avatarColor,
         deviceType: peer.deviceType,
+        transport: peer.transport,
+        btMac: peer.btMac,
         ip: peer.ip,
         port: peer.port,
       },
@@ -872,12 +1228,13 @@ export class MvChatServer {
       saltBase64,
       senderPubSpkiBase64: kp.publicKeySpkiBase64,
       senderProfile: me,
+      senderBtMac: this.btMac,
       senderPort: this.port,
       senderDeviceType: 'pc',
     };
 
     try {
-      await this.deliverToPeer(sess.peer, '/mv-chat/invite', inviteBody, 4500, true);
+      await this.deliverToPeer(sess.peer, '/mv-chat/invite', inviteBody, 5500, true);
     } catch (err) {
       this.sessions.delete(chatId);
       throw err;
@@ -887,7 +1244,6 @@ export class MvChatServer {
     return this.getState().sessions.find((x) => x.chatId === chatId)!;
   }
 
-  /** Step 2: Receiver accepts incoming Secret Chat & completes ECDH + Ratchet setup */
   public async acceptIncomingChat(chatId: string): Promise<ChatSessionSnapshot> {
     const sess = this.sessions.get(chatId);
     if (!sess || sess.status !== 'pending-incoming' || !sess.peerPubSpkiBase64) {
@@ -910,8 +1266,7 @@ export class MvChatServer {
       authTagBase64,
     };
 
-    // Direct push first; if Windows Firewall blocks inbound on peer, queue in reverse outbox!
-    await this.deliverToPeer(sess.peer, '/mv-chat/accept', acceptBody, 4000, true);
+    await this.deliverToPeer(sess.peer, '/mv-chat/accept', acceptBody, 5000, true);
 
     sess.sendChainKey = deriveInitialChainKey(rootKey, me.profileId);
     sess.recvChainKey = deriveInitialChainKey(rootKey, sess.peer.profileId);
@@ -941,7 +1296,6 @@ export class MvChatServer {
     this.onUpdate();
   }
 
-  /** Send a forward-secret AES-256-GCM encrypted text message (serialized + non-corrupting) */
   public sendTextMessage(chatId: string, text: string, ttlSec?: number): Promise<void> {
     const clean = text.trim();
     if (!clean) return Promise.resolve();
@@ -960,7 +1314,6 @@ export class MvChatServer {
       const sentAt = new Date().toISOString();
       const seq = sess.sendSeq;
 
-      // Non-destructive ratchet step: old key stays intact until delivery is committed!
       const { msgKey, nextChainKey } = deriveChatRatchetStep(sess.sendChainKey, seq);
       const packet = encryptChatPacket(msgKey, sess.chatId, me.profileId, seq, {
         msgId,
@@ -971,7 +1324,7 @@ export class MvChatServer {
       });
 
       try {
-        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 4500, true);
+        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 5500, true);
       } catch (err) {
         nextChainKey.fill(0);
         throw err;
@@ -999,7 +1352,6 @@ export class MvChatServer {
     return op;
   }
 
-  /** QuickShare encrypted vault items directly inside Secret Chat! */
   public sendVaultItems(chatId: string, itemIds: string[]): Promise<void> {
     const sess = this.sessions.get(chatId);
     if (!sess || sess.status !== 'active' || !sess.sendChainKey) {
@@ -1046,7 +1398,7 @@ export class MvChatServer {
       });
 
       try {
-        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 30_000, true);
+        await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 45_000, true);
       } catch (err) {
         nextChainKey.fill(0);
         throw err;
@@ -1078,7 +1430,6 @@ export class MvChatServer {
     return op;
   }
 
-  /** Save a Vault Share received inside Secret Chat directly into the user's encrypted vault */
   public async saveSharedItemsToVault(
     chatId: string,
     msgId: string
@@ -1096,7 +1447,7 @@ export class MvChatServer {
       const nextItem: VaultItem = {
         ...incoming,
         id: byId.has(incoming.id) ? `shr-${crypto.randomBytes(6).toString('hex')}` : incoming.id,
-        folderId: null, // Place cleanly in root so it's immediately visible!
+        folderId: null,
         deletedAt: null,
         updatedAt: new Date().toISOString(),
       };
@@ -1137,7 +1488,6 @@ export class MvChatServer {
     return { savedCount, manifest: this.vaultManager.getManifest() };
   }
 
-  /** Mutual Burn: sends encrypted burn-all command to peer (or queues it) & wipes all RAM ratchet keys */
   public async burnChat(chatId: string): Promise<void> {
     const sess = this.sessions.get(chatId);
     if (!sess) return;
@@ -1152,9 +1502,7 @@ export class MvChatServer {
         });
         nextChainKey.fill(0);
         await this.deliverToPeer(sess.peer, '/mv-chat/msg', packet, 2500, true).catch(() => {});
-      } catch {
-        // Always burn local copy regardless of peer reachability
-      }
+      } catch {}
     } else if (sess.status === 'pending-outgoing') {
       await this.deliverToPeer(sess.peer, '/mv-chat/decline', { chatId }, 2000, true).catch(() => {});
     }
@@ -1176,6 +1524,8 @@ export class MvChatServer {
   public stop(): void {
     this.active = false;
     this.radarVisible = false;
+    this.btActive = false;
+    this.btScanning = false;
     if (this.beaconTimer) {
       clearInterval(this.beaconTimer);
       this.beaconTimer = null;
@@ -1188,20 +1538,22 @@ export class MvChatServer {
       clearInterval(this.pullTimer);
       this.pullTimer = null;
     }
+    if (this.btProcess) {
+      try {
+        this.btProcess.kill();
+      } catch {}
+      this.btProcess = null;
+    }
     if (this.udpSocket) {
       try {
         this.udpSocket.close();
-      } catch {
-        // Ignore
-      }
+      } catch {}
       this.udpSocket = null;
     }
     if (this.httpServer) {
       try {
         this.httpServer.close();
-      } catch {
-        // Ignore
-      }
+      } catch {}
       this.httpServer = null;
     }
     for (const s of this.sessions.values()) {
@@ -1210,7 +1562,9 @@ export class MvChatServer {
     this.sessions.clear();
     this.nearbyPeers.clear();
     this.outboxByPeer.clear();
+    this.btDevices = [];
     this.port = 0;
+    this.btMac = '';
     this.qrDataUrl = '';
   }
 }

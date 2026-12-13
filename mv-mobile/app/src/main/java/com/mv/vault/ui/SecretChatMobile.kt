@@ -31,6 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
@@ -41,10 +44,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -128,6 +129,8 @@ fun SecretChatMobileScreen(
     engine: MvChatEngine,
     manifest: MvManifest,
     palette: MvPalette,
+    hasBluetoothPermission: Boolean,
+    onRequestBluetoothPermission: () -> Unit,
     onManifestUpdated: (MvManifest) -> Unit,
     onScanQr: () -> Unit,
     onCopyText: (String, String) -> Unit,
@@ -300,15 +303,15 @@ fun SecretChatMobileScreen(
                                         onToast("Secret Chat offline — keys wiped")
                                     } else {
                                         engine.start()
-                                        onToast("Local radar online")
+                                        onToast("Bluetooth radar online")
                                     }
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
-                                    if (chatState.active) Icons.Default.Wifi else Icons.Default.WifiOff,
-                                    contentDescription = "Toggle radar",
-                                    tint = if (chatState.active) palette.primary else palette.muted,
+                                    if (chatState.active) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                                    contentDescription = "Toggle Bluetooth",
+                                    tint = if (chatState.btActive) palette.accent else if (chatState.active) palette.primary else palette.muted,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -328,23 +331,65 @@ fun SecretChatMobileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            if (chatState.active) "Offline Radar ON" else "Offline",
-                            color = if (chatState.active) palette.primary else palette.muted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(
+                                if (chatState.btActive) Icons.Default.Bluetooth else Icons.Default.Wifi,
+                                contentDescription = null,
+                                tint = if (chatState.btActive) palette.accent else palette.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                if (chatState.active) chatState.btStatusText else "Offline",
+                                color = if (chatState.btActive) palette.accent else if (chatState.active) palette.primary else palette.muted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(
                                 if (chatState.active && chatState.port > 0) "${chatState.localIp}:${chatState.port}" else "Paused",
                                 color = palette.text,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp
+                                fontSize = 11.sp
                             )
                             if (chatState.active && chatState.port > 0) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = palette.muted, modifier = Modifier.size(13.dp))
                             }
                         }
+                    }
+
+                    // Primary 1-Tap Bluetooth Nearby Search Button
+                    Button(
+                        onClick = {
+                            if (!hasBluetoothPermission) {
+                                onRequestBluetoothPermission()
+                                return@Button
+                            }
+                            scope.launch {
+                                try {
+                                    val found = engine.scanBluetoothNearby()
+                                    if (found > 0) onToast("Found $found MV peer(s) over Bluetooth")
+                                    else onToast("Scan complete — tap any Bluetooth device below to connect")
+                                } catch (e: Exception) {
+                                    onToast(e.message ?: "Bluetooth scan failed")
+                                }
+                            }
+                        },
+                        enabled = !chatState.btScanning,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
+                        shape = RoundedCornerShape(11.dp)
+                    ) {
+                        Icon(Icons.Default.BluetoothSearching, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (!hasBluetoothPermission) "Enable Bluetooth Search"
+                            else if (chatState.btScanning) "Searching Bluetooth Nearby..."
+                            else "Search Nearby via Bluetooth",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            maxLines = 1
+                        )
                     }
 
                     if (showQrBox && qrBitmap != null) {
@@ -630,10 +675,10 @@ fun SecretChatMobileScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Security, contentDescription = null, tint = palette.primary, modifier = Modifier.size(28.dp))
-                        Text("Scanning Same Wi-Fi / Hotspot", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Icon(Icons.Default.Bluetooth, contentDescription = null, tint = palette.accent, modifier = Modifier.size(28.dp))
+                        Text("Bluetooth Secret Chat Ready (Zero Wi-Fi)", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(
-                            "Open Secret Chat on your PC or another MV phone nearby. If your router blocks local discovery, tap Scan QR above to connect in 1 second.",
+                            "Open Secret Chat on another MV phone or PC nearby, then tap Search Nearby via Bluetooth or pick a device below.",
                             color = palette.muted,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -665,7 +710,15 @@ fun SecretChatMobileScreen(
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
-                            Text(peer.handle, color = palette.muted, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(
+                                    if (peer.transport == "bluetooth") Icons.Default.Bluetooth else Icons.Default.Wifi,
+                                    contentDescription = null,
+                                    tint = if (peer.transport == "bluetooth") palette.accent else palette.primary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(peer.handle, color = palette.muted, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
+                            }
                         }
                         Button(
                             onClick = {
@@ -683,6 +736,57 @@ fun SecretChatMobileScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
                             Text("Chat", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Discovered Nearby Bluetooth Devices (1-Tap Direct Bluetooth Connect)
+        if (chatState.btDevices.isNotEmpty()) {
+            item {
+                Text(
+                    "BLUETOOTH DEVICES (${chatState.btDevices.size})",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+            }
+            items(chatState.btDevices, key = { it.mac }) { dev ->
+                Surface(color = palette.elevated, shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, palette.border)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Bluetooth, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(dev.name, color = palette.text, fontWeight = FontWeight.Medium, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${dev.mac} · ${if (dev.paired) "Paired" else "Nearby"}",
+                                color = palette.muted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    try {
+                                        val peer = engine.probeBluetoothMac(dev.mac)
+                                        val chatId = engine.startChatWithPeer(peer.profileId)
+                                        activeChatId = chatId
+                                        onToast("Connected to ${peer.displayName} via Bluetooth")
+                                    } catch (e: Exception) {
+                                        onToast("${dev.name}: ${e.message ?: "Open Secret Chat on that device"}")
+                                    }
+                                }
+                            },
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Connect", color = palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
                 }
@@ -753,8 +857,10 @@ private fun MobileSecretChatThread(
                         Column(Modifier.weight(1f)) {
                             Text(session.peer.displayName, color = palette.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                if (session.status == "active") "ECDH P-256 · Forward-Secret · RAM-Only" else "Waiting for peer to accept...",
-                                color = palette.primary,
+                                if (session.status == "active")
+                                    "${if (session.peer.transport == "bluetooth") "Bluetooth RFCOMM" else "Wi-Fi"} · ECDH Ratchet · RAM-Only"
+                                else "Waiting for peer to accept...",
+                                color = if (session.peer.transport == "bluetooth") palette.accent else palette.primary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

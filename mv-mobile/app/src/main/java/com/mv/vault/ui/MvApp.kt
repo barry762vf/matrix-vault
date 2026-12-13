@@ -826,12 +826,18 @@ fun MvMobileApp(
                                                 if (it.id == id) it.copy(deletedAt = now, updatedAt = now) else it
                                             }))
                                             showToast("Moved entry to Trash")
+                                        },
+                                        onCopyText = { txt, lbl ->
+                                            onCopySensitive(txt, lbl)
+                                            showToast("Copied $lbl")
                                         }
                                     )
                                     MvTab.CHAT -> SecretChatMobileScreen(
                                         engine = chatEngine,
                                         manifest = currentManifest,
                                         palette = palette,
+                                        hasBluetoothPermission = hasBluetoothPermission,
+                                        onRequestBluetoothPermission = onRequestBluetoothPermission,
                                         onManifestUpdated = { updated -> persist(updated) },
                                         onScanQr = {
                                             if (hasCameraPermission) showQrScanner = true

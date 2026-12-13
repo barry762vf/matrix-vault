@@ -173,6 +173,8 @@ export interface MvElectronApi {
   mvChatGetState(): Promise<MvChatState>;
   mvChatUpdateProfile(patch: Partial<ChatProfile>): Promise<ChatProfile>;
   mvChatDiscoverIp(args: { ip: string; port?: number }): Promise<NearbyChatPeer>;
+  mvChatScanBluetooth(deepInquiry?: boolean): Promise<{ devices: Array<{ name: string; mac: string; connected: boolean; paired: boolean }>; foundPeers: number }>;
+  mvChatProbeBluetoothMac(btMac: string): Promise<NearbyChatPeer>;
   mvChatStartWithPeer(peerId: string): Promise<ChatSessionSnapshot>;
   mvChatAccept(chatId: string): Promise<ChatSessionSnapshot>;
   mvChatDecline(chatId: string): Promise<void>;

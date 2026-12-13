@@ -834,6 +834,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mv:chatDiscoverIp', (_evt, args: { ip: string; port?: number }) =>
     ensureMvChatServer().discoverManualIp(args.ip, args.port)
   );
+  ipcMain.handle('mv:chatScanBluetooth', (_evt, deepInquiry?: boolean) =>
+    ensureMvChatServer().scanBluetooth(Boolean(deepInquiry))
+  );
+  ipcMain.handle('mv:chatProbeBluetoothMac', (_evt, btMac: string) =>
+    ensureMvChatServer().probeBluetoothMac(btMac)
+  );
   ipcMain.handle('mv:chatStartWithPeer', (_evt, peerId: string) =>
     ensureMvChatServer().startChatWithPeer(peerId)
   );

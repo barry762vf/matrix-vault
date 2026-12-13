@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -28,7 +29,6 @@ private data class MobileFeatureGuide(
     val mockup: @Composable (MvPalette) -> Unit
 )
 
-/** Framed mobile semi-photo UI preview card for crisp Android visual walkthroughs */
 @Composable
 private fun MiniPhoneFrame(
     palette: MvPalette,
@@ -75,10 +75,6 @@ private fun MiniPhoneFrame(
     }
 }
 
-/**
- * Platform-specific Visual "What's New" Patch Notes for MV Mobile (Android ONLY).
- * Completely separate from Windows Desktop patch notes.
- */
 @Composable
 fun PatchNotesModalMobile(
     palette: MvPalette,
@@ -87,112 +83,74 @@ fun PatchNotesModalMobile(
 ) {
     var tab by remember { mutableStateOf("latest") }
 
-    val androidV170Guides = remember {
+    val androidV180Guides = remember {
         listOf(
             MobileFeatureGuide(
-                title = "Offline MV Secret Chat + QuickShare",
-                tag = "NEW FLAGSHIP",
-                where = "Bottom Bar > Chat Tab",
+                title = "Bluetooth-First Secret Chat (Zero Wi-Fi)",
+                tag = "NEW BLUETOOTH",
+                where = "Bottom Bar > Chat Tab > Search Nearby via Bluetooth",
                 steps = listOf(
-                    "Open the new Chat tab to set your Operator Profile (@handle & color) and discover nearby phones or PCs on the same Wi-Fi/hotspot.",
-                    "Tap any nearby person to start a Telegram-grade ECDH P-256 + Forward-Secret Ratchet chat with a 6-digit Safety Code and Self-Destruct timer.",
-                    "Tap the paperclip icon inside chat to QuickShare encrypted files, photos, passwords, or money records with 1-tap Save to Vault."
+                    "Secret Chat now searches nearby phones & PCs and delivers encrypted messages & Vault QuickShare over Bluetooth RFCOMM — zero Wi-Fi or router needed.",
+                    "Tap Search Nearby via Bluetooth to discover both paired and nearby devices automatically.",
+                    "Tap Connect on any Bluetooth device (or scan a QR code) to start a forward-secret chat."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "MV Secret Chat", "SAFETY 482-910") {
-                        Surface(color = p.primary.copy(alpha = 0.12f), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                    MiniPhoneFrame(p, "MV Secret Chat · BT", "ZERO WI-FI") {
+                        Surface(color = p.accent.copy(alpha = 0.12f), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("@omar · PC Nearby", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Bluetooth RFCOMM ON", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Text("ECDH Ratchet", color = p.primaryBright, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             }
                         }
-                        Surface(color = p.elevated, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Encrypted Vault Share (2)", color = Color.White, fontSize = 11.sp)
-                                Text("Save to Vault", color = p.primaryBright, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "Cleaner Phone Sizing & 5-Tab Navigation",
+                title = "Visual Money, Debt & Balance Dashboard",
                 tag = "REDESIGNED",
-                where = "Bottom Bar + Vault Quick-Jump Pills",
-                steps = listOf(
-                    "Rebalanced the top bar and 5-tab bottom bar (Vault, Passwords, Money, Chat, Sync) so labels never wrap or clip on smaller screens.",
-                    "People, Notes, Starred, Intel Map, and Secret Chat sit in a spacious full-width quick-jump strip right inside Vault.",
-                    "Added crisp horizontal Matrix scan-sweep transitions when moving between sections."
-                ),
-                mockup = { p ->
-                    MiniPhoneFrame(p, "Phone Bottom Bar", "5 CLEAN TABS") {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            listOf("Vault", "Passwords", "Money", "Chat", "Sync").forEachIndexed { idx, label ->
-                                Text(
-                                    label,
-                                    color = if (idx == 3) p.primaryBright else p.muted,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (idx == 3) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-            ),
-            MobileFeatureGuide(
-                title = "IQD Default Money & Debt + Quick Chips",
-                tag = "MONEY & DEBT",
                 where = "Bottom Bar > Money Tab",
                 steps = listOf(
-                    "Iraqi Dinar (IQD) is now the default currency when adding a new debt or cash record.",
-                    "Tap +5k, +10k, +25k, or +50k chips to enter amounts in one tap without typing zeros.",
-                    "Use Pay Half for instant 50% partial repayments or Mark Settled to close a record."
+                    "New Net Position hero card shows Wallet Cash, Owed to Me, and I Owe with a visual balance bar.",
+                    "Switch cleanly between currencies (IQD default, USD, SAR, EUR) and track Expenses alongside Cash & Debts.",
+                    "Tap Recent People chips and +5k / +10k / +25k / +50k chips to log records in 2 seconds."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "Money & Debt", "IQD DEFAULT") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("+5,000", "+10,000", "+25,000").forEach { chip ->
-                                Surface(
-                                    color = p.primary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(7.dp),
-                                    border = BorderStroke(1.dp, p.primary.copy(alpha = 0.35f))
-                                ) {
-                                    Text(chip, color = p.primaryBright, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
-                                }
-                            }
+                    MiniPhoneFrame(p, "Money & Balance", "IQD DEFAULT") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("CASH 250k", color = p.accent, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text("+75k OWED", color = p.primary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text("-25k DEBT", color = p.danger, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Ali · 50,000 IQD", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                            Text("Pay Half", color = p.amber, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))) {
+                            Box(Modifier.fillMaxHeight().weight(0.6f).background(p.accent))
+                            Box(Modifier.fillMaxHeight().weight(0.28f).background(p.primary))
+                            Box(Modifier.fillMaxHeight().weight(0.12f).background(p.danger))
                         }
                     }
                 }
             ),
             MobileFeatureGuide(
-                title = "Zero-Battery Idle Nearby Radar",
-                tag = "LIGHTWEIGHT",
-                where = "Automatic · Chat Tab",
+                title = "By Person Balances, Progress Bars & History",
+                tag = "SMARTER DEBTS",
+                where = "Money Tab > By Person",
                 steps = listOf(
-                    "Secret Chat's local Wi-Fi radar only runs while the Chat tab is open.",
-                    "Leaving the tab or locking the vault immediately closes sockets, cancels coroutines, and zeroes all chat keys in RAM.",
-                    "Zero background wake locks and zero idle battery drain."
+                    "Tap By Person to see your exact combined balance with each person, copy a balance statement, or Settle All in one tap.",
+                    "Every partial payment records a timestamped Payment History entry and fills a visual progress bar.",
+                    "Set Tomorrow / +7d / +30d due dates to get Due Soon & Overdue badges."
                 ),
                 mockup = { p ->
-                    MiniPhoneFrame(p, "Power & Security", "0% IDLE DRAIN") {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
-                            Column {
-                                Text("Active Only While Chat Is Open", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
-                                Text("Instant RAM key zeroing on leave or vault lock", color = p.muted, fontSize = 10.sp)
-                            }
+                    MiniPhoneFrame(p, "By Person · Ali", "50% PAID") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Ali · 2 open entries", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("+75,000 IQD", color = p.primaryBright, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Row(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(p.elevated)) {
+                            Box(Modifier.fillMaxHeight().weight(0.5f).background(p.primary))
+                            Spacer(Modifier.weight(0.5f))
                         }
                     }
                 }
@@ -257,7 +215,7 @@ fun PatchNotesModalMobile(
                 }
 
                 if (tab == "latest") {
-                    androidV170Guides.forEach { guide ->
+                    androidV180Guides.forEach { guide ->
                         Surface(
                             color = palette.elevated.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(14.dp),
@@ -322,14 +280,11 @@ fun PatchNotesModalMobile(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Android Mobile v1.6.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            Text("• Encrypted Money & Debt Ledger, 3-Field Passwords with quick app chips, Auto-Check Updates with Android notifications, and 5 curated OLED themes.", color = palette.muted, fontSize = 12.sp)
+                            Text("Android Mobile v1.7.1", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("• Hardened Secret Chat ratchet safety, auto-scroll, IME Send, local timestamps, QR connect, and unread badges.", color = palette.muted, fontSize = 12.sp)
                             Spacer(Modifier.height(4.dp))
-                            Text("Android Mobile v1.5.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            Text("• 1-Tap Trusted Re-Sync, Android System Autofill, Encrypted Trash & Restore, and 120fps Async Thumbnails.", color = palette.muted, fontSize = 12.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Text("Android Mobile v1.4.1", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            Text("• Anti-Slop mobile redesign and Smart Delta APK updater.", color = palette.muted, fontSize = 12.sp)
+                            Text("Android Mobile v1.7.0", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("• Launched Offline MV Secret Chat, 5-tab layout polish, and IQD default Money & Debt.", color = palette.muted, fontSize = 12.sp)
                         }
                     }
                 }

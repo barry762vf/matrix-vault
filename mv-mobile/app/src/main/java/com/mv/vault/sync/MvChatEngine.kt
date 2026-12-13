@@ -1,6 +1,15 @@
 package com.mv.vault.sync
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Base64
@@ -25,6 +34,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -40,10 +51,12 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.KeyPair
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 const val MV_CHAT_DISCOVERY_PORT = 45823
+val MV_CHAT_BT_UUID: UUID = UUID.fromString("a7d93e10-4b2f-4e9c-9a18-0d6c2f7b1102")
 
 data class MobileChatProfile(
     val profileId: String,
@@ -61,6 +74,12 @@ data class MobileChatProfile(
     }
 }
 
+data class MobileBtDevice(
+    val name: String,
+    val mac: String,
+    val paired: Boolean
+)
+
 data class MobileNearbyPeer(
     val profileId: String,
     val displayName: String,
@@ -68,9 +87,11 @@ data class MobileNearbyPeer(
     val bio: String,
     val avatarColor: String,
     val deviceType: String,
-    val ip: String,
-    val port: Int,
-    val lastSeenMs: Long
+    val transport: String = "bluetooth", // "bluetooth" | "wifi"
+    val btMac: String = "",
+    val ip: String = "",
+    val port: Int = 0,
+    val lastSeenMs: Long = System.currentTimeMillis()
 )
 
 data class MobileChatVaultShareMeta(
@@ -97,8 +118,10 @@ data class MobileChatPeerInfo(
     val handle: String,
     val avatarColor: String,
     val deviceType: String,
-    var ip: String,
-    var port: Int
+    var transport: String = "bluetooth",
+    var btMac: String = "",
+    var ip: String = "",
+    var port: Int = 0
 )
 
 data class MobileChatSessionSnapshot(
@@ -117,6 +140,10 @@ data class MobileChatNotice(val id: Int, val text: String)
 data class MobileChatState(
     val active: Boolean = false,
     val radarVisible: Boolean = true,
+    val btActive: Boolean = false,
+    val btScanning: Boolean = false,
+    val btStatusText: String = "Bluetooth Ready",
+    val btDevices: List<MobileBtDevice> = emptyList(),
     val localIp: String = "127.0.0.1",
     val port: Int = 0,
     val connectCode: String = "",
@@ -163,12 +190,12 @@ private class InternalMobileChatSession(
 )
 
 /**
- * Hardened, Battery-Safe, 100% Offline Local-Range Secret Chat Engine (`MV-CHAT-1`) for Android:
- * - Acquires WifiManager.MulticastLock ONLY while active so Android Wi-Fi receives PC/Phone UDP beacons.
- * - Broadcasts to every active IPv4 interface's directed subnet broadcast + 255.255.255.255.
- * - Non-destructive forward-secret ratchet + per-session Mutex (zero corruption on retries/double-taps).
- * - Reverse Outbox Pull Queue (`GET /mv-chat/pull`) so strict Windows Firewall / Kaspersky NEVER blocks replies.
- * - Zero background battery drain when no chat is active or when vault locks.
+ * Bluetooth-First, Battery-Safe, 100% Offline Secret Chat Engine (`MV-CHAT-1`) for Android:
+ * - Primary transport: Bluetooth RFCOMM (`MV_CHAT_BT_UUID`, zero Wi-Fi / zero router / zero cloud!)
+ *   compatible with both Android Phone <-> Phone AND Android Phone <-> Windows PC (`mv-bt-bridge.exe`).
+ * - Real Bluetooth nearby discovery (`ACTION_FOUND` + paired devices probing).
+ * - Seamless Wi-Fi LAN + Reverse Outbox Pull Queue backup when Bluetooth is off.
+ * - Forward-secret ECDH P-256 + HKDF-SHA256 + per-message Symmetric Ratchet + AES-256-GCM.
  */
 class MvChatEngine(
     private val context: Context,
@@ -176,22 +203,30 @@ class MvChatEngine(
 ) {
     private val prefs = context.getSharedPreferences("mv_chat_profile", Context.MODE_PRIVATE)
     private val startMutex = Mutex()
+    private val btScanMutex = Mutex()
     private var scope: CoroutineScope? = null
     private var serverSocket: ServerSocket? = null
+    private var btServerSocket: BluetoothServerSocket? = null
     private var udpSocket: DatagramSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var btReceiver: BroadcastReceiver? = null
     private var acceptJob: Job? = null
+    private var btAcceptJob: Job? = null
     private var udpRecvJob: Job? = null
     private var beaconJob: Job? = null
     private var pullJob: Job? = null
 
     @Volatile private var active = false
     @Volatile private var radarVisible = true
+    @Volatile private var btActive = false
+    @Volatile private var btScanning = false
+    @Volatile private var btStatusText = "Bluetooth Ready"
     @Volatile private var localPort = 0
 
     private val noticeCounter = AtomicInteger(0)
     @Volatile private var lastNotice: MobileChatNotice? = null
 
+    private val btDevicesMap = ConcurrentHashMap<String, MobileBtDevice>()
     private val nearbyPeers = ConcurrentHashMap<String, MobileNearbyPeer>()
     private val sessions = ConcurrentHashMap<String, InternalMobileChatSession>()
     private val outboxByPeer = ConcurrentHashMap<String, MutableList<MobileOutboxFrame>>()
@@ -201,6 +236,15 @@ class MvChatEngine(
 
     private fun pushNotice(text: String) {
         lastNotice = MobileChatNotice(noticeCounter.incrementAndGet(), text)
+    }
+
+    private fun getBluetoothAdapter(): BluetoothAdapter? {
+        return try {
+            val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            mgr?.adapter
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun ensureProfile(): MobileChatProfile {
@@ -220,7 +264,7 @@ class MvChatEngine(
             profileId = "mob-${MvChatCrypto.randomHex(6)}",
             displayName = name,
             handle = handle,
-            bio = "Offline MV Mobile",
+            bio = "Offline Bluetooth MV",
             avatarColor = "#10e87a"
         )
         saveProfile(created)
@@ -253,7 +297,6 @@ class MvChatEngine(
             .apply()
     }
 
-    /** Pause radar broadcasts when leaving Chat tab; stop completely if zero chats are open. */
     fun setRadarVisible(visible: Boolean) {
         radarVisible = visible
         if (!visible && sessions.isEmpty()) {
@@ -276,7 +319,7 @@ class MvChatEngine(
 
     fun start() {
         radarVisible = true
-        if (active && localPort > 0) {
+        if (active && (btActive || localPort > 0)) {
             scope?.launch(Dispatchers.IO) { sendBeaconOnce() }
             emitState()
             return
@@ -285,47 +328,335 @@ class MvChatEngine(
         sc.launch { ensureStarted() }
     }
 
-    /** Guarantees ServerSocket is bound & localPort > 0 before sending any invite! */
     suspend fun ensureStarted() = withContext(Dispatchers.IO) {
         startMutex.withLock {
             radarVisible = true
-            if (active && serverSocket != null && localPort > 0) {
+            if (active && (btActive || (serverSocket != null && localPort > 0))) {
                 emitState()
                 return@withLock
             }
             ensureProfile()
             val sc = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope = it }
             try {
+                // 1. Primary: Start Bluetooth RFCOMM Secret Chat Server!
+                startBluetoothServer(sc)
+
+                // 2. Backup: Start local Wi-Fi HTTP + UDP discovery
                 acquireMulticastLock()
-                val srv = ServerSocket(0)
-                serverSocket = srv
-                localPort = srv.localPort
+                try {
+                    val srv = ServerSocket(0)
+                    serverSocket = srv
+                    localPort = srv.localPort
+                    acceptJob = sc.launch {
+                        while (isActive && active) {
+                            try {
+                                val client = srv.accept()
+                                sc.launch { handlePeerHttp(client) }
+                            } catch (_: Exception) {
+                                break
+                            }
+                        }
+                    }
+                    startUdpDiscovery(sc)
+                } catch (_: Exception) {
+                    // Bluetooth still works even if Wi-Fi is completely disabled!
+                }
+
                 active = true
                 emitState()
 
-                acceptJob = sc.launch {
-                    while (isActive && active) {
-                        try {
-                            val client = srv.accept()
-                            sc.launch { handlePeerHttp(client) }
-                        } catch (_: Exception) {
-                            break
-                        }
-                    }
-                }
-
-                startUdpDiscovery(sc)
+                // Auto-populate paired Bluetooth devices right away
+                sc.launch { refreshPairedBluetoothDevices(probeAutomatically = true) }
 
                 pullJob = sc.launch {
                     while (isActive && active) {
                         pullFromReachablePeers()
-                        delay(1200L)
+                        delay(1500L)
                     }
                 }
             } catch (_: Exception) {
                 stop()
             }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBluetoothServer(sc: CoroutineScope) {
+        try {
+            val adapter = getBluetoothAdapter()
+            if (adapter == null) {
+                btActive = false
+                btStatusText = "No Bluetooth hardware"
+                return
+            }
+            if (!adapter.isEnabled) {
+                btActive = false
+                btStatusText = "Turn Bluetooth ON"
+                return
+            }
+            val srv = adapter.listenUsingInsecureRfcommWithServiceRecord("MV Secret Chat", MV_CHAT_BT_UUID)
+            btServerSocket = srv
+            btActive = true
+            btStatusText = "Bluetooth RFCOMM ON"
+            btAcceptJob = sc.launch {
+                while (isActive && active) {
+                    try {
+                        val client = srv.accept()
+                        sc.launch { handleBluetoothClient(client) }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            btActive = false
+            btStatusText = "Grant Bluetooth permission"
+        } catch (_: Exception) {
+            btActive = false
+            btStatusText = "Bluetooth standby"
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun handleBluetoothClient(socket: BluetoothSocket) {
+        socket.use { sock ->
+            try {
+                val peerMac = sock.remoteDevice?.address?.uppercase() ?: ""
+                val dis = DataInputStream(BufferedInputStream(sock.inputStream))
+                val dos = DataOutputStream(sock.outputStream)
+
+                while (active) {
+                    val methodLen = try { dis.readInt() } catch (_: Exception) { break }
+                    if (methodLen <= 0 || methodLen > 16) break
+                    val methodBytes = ByteArray(methodLen)
+                    dis.readFully(methodBytes)
+
+                    val pathLen = dis.readInt()
+                    if (pathLen <= 0 || pathLen > 512) break
+                    val pathBytes = ByteArray(pathLen)
+                    dis.readFully(pathBytes)
+
+                    val bodyLen = dis.readInt()
+                    if (bodyLen < 0 || bodyLen > 64 * 1024 * 1024) break
+                    val bodyBytes = ByteArray(bodyLen)
+                    if (bodyLen > 0) dis.readFully(bodyBytes)
+
+                    val method = String(methodBytes, Charsets.UTF_8).uppercase()
+                    val rawTarget = String(pathBytes, Charsets.UTF_8)
+                    val (status, respJson) = dispatchChatRoute(method, rawTarget, bodyBytes, "", peerMac)
+                    val respBytes = respJson.toString().toByteArray(Charsets.UTF_8)
+
+                    dos.writeInt(status)
+                    dos.writeInt(respBytes.size)
+                    if (respBytes.isNotEmpty()) dos.write(respBytes)
+                    dos.flush()
+                }
+            } catch (_: Exception) {
+                // Client closed RFCOMM stream cleanly
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun callBluetoothPeer(
+        btMac: String,
+        method: String,
+        path: String,
+        body: JSONObject? = null
+    ): Pair<Int, JSONObject>? {
+        val adapter = getBluetoothAdapter() ?: return null
+        if (!adapter.isEnabled) return null
+        return try {
+            // Cancel active inquiry before connecting (Android Bluetooth best practice!)
+            try { if (adapter.isDiscovering) adapter.cancelDiscovery() } catch (_: Exception) {}
+            val device = adapter.getRemoteDevice(btMac.uppercase())
+            val sock = device.createInsecureRfcommSocketToServiceRecord(MV_CHAT_BT_UUID)
+            sock.use { s ->
+                s.connect()
+                val dos = DataOutputStream(s.outputStream)
+                val dis = DataInputStream(BufferedInputStream(s.inputStream))
+
+                val methodBytes = method.toByteArray(Charsets.UTF_8)
+                val pathBytes = path.toByteArray(Charsets.UTF_8)
+                val bodyBytes = (body?.toString() ?: "").toByteArray(Charsets.UTF_8)
+
+                dos.writeInt(methodBytes.size)
+                dos.write(methodBytes)
+                dos.writeInt(pathBytes.size)
+                dos.write(pathBytes)
+                dos.writeInt(bodyBytes.size)
+                if (bodyBytes.isNotEmpty()) dos.write(bodyBytes)
+                dos.flush()
+
+                val status = dis.readInt()
+                val respLen = dis.readInt()
+                if (respLen < 0 || respLen > 64 * 1024 * 1024) return null
+                val respBytes = ByteArray(respLen)
+                if (respLen > 0) dis.readFully(respBytes)
+                val respJson = try {
+                    JSONObject(String(respBytes, Charsets.UTF_8))
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                status to respJson
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun refreshPairedBluetoothDevices(probeAutomatically: Boolean) = withContext(Dispatchers.IO) {
+        val adapter = getBluetoothAdapter() ?: return@withContext
+        if (!adapter.isEnabled) return@withContext
+        try {
+            val bonded = adapter.bondedDevices ?: emptySet()
+            for (d in bonded) {
+                val mac = d.address?.uppercase() ?: continue
+                val name = d.name?.takeIf { it.isNotBlank() } ?: mac
+                btDevicesMap[mac] = MobileBtDevice(name = name, mac = mac, paired = true)
+            }
+            emitState()
+            if (probeAutomatically) {
+                val candidates = btDevicesMap.values
+                    .filter { !isLikelyPeripheral(it.name) }
+                    .take(5)
+                for (dev in candidates) {
+                    if (!active) break
+                    try { probeBluetoothMac(dev.mac) } catch (_: Exception) {}
+                }
+            }
+        } catch (_: SecurityException) {
+            btStatusText = "Grant Bluetooth permission"
+            emitState()
+        } catch (_: Exception) {}
+    }
+
+    private fun isLikelyPeripheral(name: String): Boolean {
+        val low = name.lowercase()
+        return listOf("mouse", "keyboard", "airpods", "buds", "earbud", "headset", "headphone", "speaker", "watch", "band", "jbl", "sony wh", "bose", "car", "tv")
+            .any { low.contains(it) }
+    }
+
+    /** Real nearby Bluetooth scan (discovers BOTH paired and nearby unpaired devices over Bluetooth!) */
+    @SuppressLint("MissingPermission")
+    suspend fun scanBluetoothNearby(): Int = withContext(Dispatchers.IO) {
+        ensureStarted()
+        btScanMutex.withLock {
+            val adapter = getBluetoothAdapter()
+                ?: throw IllegalStateException("This device has no Bluetooth adapter")
+            if (!adapter.isEnabled) {
+                throw IllegalStateException("Turn Bluetooth ON to search nearby people")
+            }
+            btScanning = true
+            btStatusText = "Scanning Bluetooth..."
+            emitState()
+
+            // Refresh paired list immediately
+            try {
+                adapter.bondedDevices?.forEach { d ->
+                    val mac = d.address?.uppercase() ?: return@forEach
+                    btDevicesMap[mac] = MobileBtDevice(d.name?.ifBlank { mac } ?: mac, mac, paired = true)
+                }
+                emitState()
+            } catch (_: SecurityException) {
+                btScanning = false
+                btStatusText = "Grant Bluetooth permission"
+                emitState()
+                throw IllegalStateException("Please allow Nearby Devices / Bluetooth permission")
+            }
+
+            // Register live Bluetooth discovery receiver for 5 seconds
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action == BluetoothDevice.ACTION_FOUND) {
+                        val dev: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        val mac = dev?.address?.uppercase() ?: return
+                        val name = try { dev.name?.ifBlank { mac } ?: mac } catch (_: Exception) { mac }
+                        val paired = try { dev.bondState == BluetoothDevice.BOND_BONDED } catch (_: Exception) { false }
+                        btDevicesMap[mac] = MobileBtDevice(name, mac, paired)
+                        emitState()
+                    }
+                }
+            }
+            btReceiver = receiver
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.registerReceiver(receiver, IntentFilter(BluetoothDevice.ACTION_FOUND), Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    context.registerReceiver(receiver, IntentFilter(BluetoothDevice.ACTION_FOUND))
+                }
+                if (adapter.isDiscovering) adapter.cancelDiscovery()
+                adapter.startDiscovery()
+                delay(5500L)
+                if (adapter.isDiscovering) adapter.cancelDiscovery()
+            } catch (_: Exception) {
+                // Continue with bonded devices if discovery blocked
+            } finally {
+                try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+                btReceiver = null
+            }
+
+            // Probe discovered non-peripheral devices for MV Secret Chat!
+            var found = 0
+            val candidates = btDevicesMap.values.filter { !isLikelyPeripheral(it.name) }.take(8)
+            for (dev in candidates) {
+                if (!active) break
+                try {
+                    probeBluetoothMac(dev.mac)
+                    found++
+                } catch (_: Exception) {
+                    // Device isn't currently running MV Secret Chat
+                }
+            }
+
+            btScanning = false
+            btStatusText = if (btActive) "Bluetooth RFCOMM ON" else "Bluetooth Ready"
+            emitState()
+            found
+        }
+    }
+
+    /** Probe a specific Bluetooth MAC for an active MV Secret Chat peer (Phone or PC!) */
+    suspend fun probeBluetoothMac(btMac: String): MobileNearbyPeer = withContext(Dispatchers.IO) {
+        ensureStarted()
+        val cleanMac = btMac.trim().uppercase()
+        val res = callBluetoothPeer(cleanMac, "GET", "/mv-chat/profile")
+            ?: throw IllegalStateException("Open Secret Chat on that device (Bluetooth)")
+        val (status, data) = res
+        if (status !in 200..299 || !data.optBoolean("ok", false)) {
+            throw IllegalStateException("MV Secret Chat not active on that device")
+        }
+        val pObj = data.optJSONObject("profile") ?: throw IllegalStateException("Invalid peer profile")
+        val pid = pObj.getString("profileId")
+        if (pid == ensureProfile().profileId) throw IllegalStateException("That is this device")
+        val peer = MobileNearbyPeer(
+            profileId = pid,
+            displayName = pObj.optString("displayName", "MV User").take(32),
+            handle = pObj.optString("handle", "@user").take(24),
+            bio = pObj.optString("bio", "").take(60),
+            avatarColor = pObj.optString("avatarColor", "#10e87a"),
+            deviceType = if (data.optString("deviceType") == "android") "android" else "pc",
+            transport = "bluetooth",
+            btMac = cleanMac,
+            ip = data.optString("localIp", ""),
+            port = data.optInt("port", 0),
+            lastSeenMs = System.currentTimeMillis()
+        )
+        nearbyPeers[peer.profileId] = peer
+        for (s in sessions.values) {
+            if (s.peer.profileId == peer.profileId) {
+                s.peer.btMac = cleanMac
+                s.peer.transport = "bluetooth"
+            }
+        }
+        emitState()
+        peer
     }
 
     private fun acquireMulticastLock() {
@@ -337,17 +668,11 @@ class MvChatEngine(
                 acquire()
             }
             multicastLock = lock
-        } catch (_: Exception) {
-            // Optional on devices without Wi-Fi multicast lock
-        }
+        } catch (_: Exception) {}
     }
 
     private fun releaseMulticastLock() {
-        try {
-            if (multicastLock?.isHeld == true) multicastLock?.release()
-        } catch (_: Exception) {
-            // Ignore
-        }
+        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
         multicastLock = null
     }
 
@@ -376,6 +701,8 @@ class MvChatEngine(
                         val me = ensureProfile()
                         if (id == me.profileId) continue
                         val ip = pkt.address.hostAddress ?: continue
+                        val prev = nearbyPeers[id]
+                        val btMac = obj.optString("bt", "").uppercase().ifBlank { prev?.btMac ?: "" }
                         val peer = MobileNearbyPeer(
                             profileId = id,
                             displayName = obj.optString("n", "MV User").take(32),
@@ -383,23 +710,24 @@ class MvChatEngine(
                             bio = obj.optString("bio", "").take(60),
                             avatarColor = obj.optString("c", "#10e87a"),
                             deviceType = if (obj.optString("d") == "android") "android" else "pc",
+                            transport = if (prev?.transport == "bluetooth" || btMac.isNotBlank()) "bluetooth" else "wifi",
+                            btMac = btMac,
                             ip = ip,
                             port = port,
                             lastSeenMs = System.currentTimeMillis()
                         )
-                        val prev = nearbyPeers.put(id, peer)
+                        nearbyPeers[id] = peer
                         for (s in sessions.values) {
                             if (s.peer.profileId == id) {
                                 s.peer.ip = ip
                                 s.peer.port = port
+                                if (btMac.isNotBlank() && s.peer.btMac.isBlank()) s.peer.btMac = btMac
                             }
                         }
                         if (prev == null || prev.ip != ip || prev.port != port || prev.displayName != peer.displayName) {
                             emitState()
                         }
-                    } catch (_: Exception) {
-                        // Timeout or malformed packet
-                    }
+                    } catch (_: Exception) {}
                 }
             }
 
@@ -407,12 +735,10 @@ class MvChatEngine(
                 while (isActive && active) {
                     if (radarVisible) sendBeaconOnce()
                     pruneExpired()
-                    delay(3000L)
+                    delay(3500L)
                 }
             }
-        } catch (_: Exception) {
-            // Manual IP / QR connect still works even if UDP is restricted
-        }
+        } catch (_: Exception) {}
     }
 
     private fun computeBroadcastAddresses(): List<InetAddress> {
@@ -427,12 +753,8 @@ class MvChatEngine(
                     if (bcast is Inet4Address) result.add(bcast)
                 }
             }
-        } catch (_: Exception) {
-            // Fallback below
-        }
-        try {
-            result.add(InetAddress.getByName("255.255.255.255"))
         } catch (_: Exception) {}
+        try { result.add(InetAddress.getByName("255.255.255.255")) } catch (_: Exception) {}
         return result.toList()
     }
 
@@ -452,15 +774,9 @@ class MvChatEngine(
                 put("port", localPort)
             }.toString().toByteArray(Charsets.UTF_8)
             for (addr in computeBroadcastAddresses()) {
-                try {
-                    sock.send(DatagramPacket(bytes, bytes.size, addr, MV_CHAT_DISCOVERY_PORT))
-                } catch (_: Exception) {
-                    // Ignore isolated interfaces
-                }
+                try { sock.send(DatagramPacket(bytes, bytes.size, addr, MV_CHAT_DISCOVERY_PORT)) } catch (_: Exception) {}
             }
-        } catch (_: Exception) {
-            // Ignore
-        }
+        } catch (_: Exception) {}
     }
 
     private fun enqueueOutbox(peerProfileId: String, endpoint: String, body: JSONObject) {
@@ -475,62 +791,53 @@ class MvChatEngine(
         val arr = JSONArray()
         if (forProfileId.isBlank()) return arr
         val list = outboxByPeer.remove(forProfileId) ?: return arr
-        synchronized(list) {
-            for (f in list) arr.put(f.toJson())
-        }
+        synchronized(list) { for (f in list) arr.put(f.toJson()) }
         return arr
     }
 
     private suspend fun pullFromReachablePeers() {
         if (!active) return
         val me = ensureProfile()
-        val targets = LinkedHashMap<String, Pair<String, Int>>()
-        for (s in sessions.values) {
-            if (s.peer.ip.isNotBlank() && s.peer.port > 0) {
-                targets[s.peer.profileId] = s.peer.ip to s.peer.port
-            }
-        }
-        if (radarVisible) {
-            for (p in nearbyPeers.values) {
-                if (p.ip.isNotBlank() && p.port > 0 && !targets.containsKey(p.profileId)) {
-                    targets[p.profileId] = p.ip to p.port
-                }
-            }
-        }
-        if (targets.isEmpty()) return
-
         val encodedId = URLEncoder.encode(me.profileId, "UTF-8")
-        for ((_, addr) in targets) {
-            val (ip, port) = addr
+        for (sess in sessions.values) {
+            val p = sess.peer
             try {
-                val conn = (URL("http://$ip:$port/mv-chat/pull?forProfileId=$encodedId").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 1500
-                    readTimeout = 1800
+                var frames: JSONArray? = null
+                if (p.btMac.isNotBlank()) {
+                    val res = callBluetoothPeer(p.btMac, "GET", "/mv-chat/pull?forProfileId=$encodedId")
+                    if (res != null && res.first in 200..299 && res.second.optBoolean("ok", false)) {
+                        frames = res.second.optJSONArray("frames")
+                    }
                 }
-                try {
-                    if (conn.responseCode !in 200..299) continue
-                    val body = conn.inputStream.bufferedReader().readText()
-                    val data = JSONObject(body)
-                    if (!data.optBoolean("ok", false)) continue
-                    val frames = data.optJSONArray("frames") ?: continue
+                if (frames == null && p.ip.isNotBlank() && p.port > 0) {
+                    val conn = (URL("http://${p.ip}:${p.port}/mv-chat/pull?forProfileId=$encodedId").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 1500
+                        readTimeout = 1800
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            val data = JSONObject(conn.inputStream.bufferedReader().readText())
+                            if (data.optBoolean("ok", false)) frames = data.optJSONArray("frames")
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                if (frames != null) {
                     for (i in 0 until frames.length()) {
                         val frame = frames.getJSONObject(i)
                         val ep = frame.optString("endpoint")
                         val payload = frame.optJSONObject("body") ?: continue
                         when (ep) {
-                            "/mv-chat/invite" -> handleIncomingInvite(payload, ip)
+                            "/mv-chat/invite" -> handleIncomingInvite(payload, p.ip, p.btMac)
                             "/mv-chat/accept" -> handleIncomingAccept(payload)
                             "/mv-chat/decline" -> handleIncomingDecline(payload)
                             "/mv-chat/msg" -> handleIncomingPacket(payload)
                         }
                     }
-                } finally {
-                    conn.disconnect()
                 }
-            } catch (_: Exception) {
-                // Peer temporarily unreachable or firewalled
-            }
+            } catch (_: Exception) {}
         }
     }
 
@@ -538,7 +845,8 @@ class MvChatEngine(
         val now = System.currentTimeMillis()
         var changed = false
         for ((id, peer) in nearbyPeers) {
-            if (now - peer.lastSeenMs > 18_000L) {
+            val maxAge = if (peer.transport == "bluetooth") 60_000L else 18_000L
+            if (now - peer.lastSeenMs > maxAge) {
                 nearbyPeers.remove(id)
                 changed = true
             }
@@ -559,22 +867,42 @@ class MvChatEngine(
         if (changed) emitState()
     }
 
-    /** Accepts either `ip:port` or `MVCHAT:ip:port` (from QR code) */
+    /** Accepts Bluetooth MAC (`AA:BB:CC:DD:EE:FF`), `ip:port`, or `MVCHAT:ip:port:btMac` (Bluetooth first!) */
     suspend fun discoverManualIp(ipOrCode: String, portArg: Int = 0): MobileNearbyPeer = withContext(Dispatchers.IO) {
         ensureStarted()
-        var cleanIp = ipOrCode.trim()
+        val raw = ipOrCode.trim()
+        if (Regex("^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$").matches(raw)) {
+            return@withContext probeBluetoothMac(raw)
+        }
+        var cleanIp = raw
         var port = portArg
-        if (cleanIp.uppercase().startsWith("MVCHAT:")) {
-            val parts = cleanIp.substring(7).split(":")
-            cleanIp = parts.getOrNull(0)?.trim() ?: ""
-            port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
-        } else if (cleanIp.contains(":") && port <= 0) {
-            val parts = cleanIp.split(":")
+        var btMac = ""
+        if (raw.uppercase().startsWith("MVCHAT:")) {
+            val rest = raw.substring(7)
+            val c1 = rest.indexOf(':')
+            val c2 = if (c1 >= 0) rest.indexOf(':', c1 + 1) else -1
+            cleanIp = if (c1 >= 0) rest.substring(0, c1).trim() else ""
+            port = if (c1 >= 0) {
+                (if (c2 >= 0) rest.substring(c1 + 1, c2) else rest.substring(c1 + 1)).trim().toIntOrNull() ?: 0
+            } else 0
+            btMac = if (c2 >= 0) rest.substring(c2 + 1).trim().uppercase() else ""
+        } else if (raw.contains(":") && port <= 0) {
+            val parts = raw.split(":")
             cleanIp = parts.getOrNull(0)?.trim() ?: ""
             port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
         }
+
+        // Try Bluetooth first if QR included a Bluetooth MAC!
+        if (btMac.isNotBlank() && Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$").matches(btMac)) {
+            try {
+                return@withContext probeBluetoothMac(btMac)
+            } catch (_: Exception) {
+                // Fall back to Wi-Fi IP below
+            }
+        }
+
         if (cleanIp.isBlank() || port <= 0) {
-            throw IllegalArgumentException("Use IP:Port format (example 192.168.1.24:51234)")
+            throw IllegalArgumentException("Enter Bluetooth MAC or IP:Port")
         }
 
         val conn = (URL("http://$cleanIp:$port/mv-chat/profile").openConnection() as HttpURLConnection).apply {
@@ -586,9 +914,9 @@ class MvChatEngine(
             if (conn.responseCode !in 200..299) {
                 throw IllegalStateException("Could not reach MV Secret Chat at $cleanIp:$port")
             }
-            val body = conn.inputStream.bufferedReader().readText()
-            val data = JSONObject(body)
+            val data = JSONObject(conn.inputStream.bufferedReader().readText())
             val pObj = data.optJSONObject("profile") ?: throw IllegalStateException("Invalid peer profile")
+            val remoteBtMac = data.optString("btMac", "").uppercase().ifBlank { btMac }
             val peer = MobileNearbyPeer(
                 profileId = pObj.getString("profileId"),
                 displayName = pObj.optString("displayName", "MV User").take(32),
@@ -596,6 +924,8 @@ class MvChatEngine(
                 bio = pObj.optString("bio", "").take(60),
                 avatarColor = pObj.optString("avatarColor", "#10e87a"),
                 deviceType = if (data.optString("deviceType") == "android") "android" else "pc",
+                transport = if (remoteBtMac.isNotBlank()) "bluetooth" else "wifi",
+                btMac = remoteBtMac,
                 ip = cleanIp,
                 port = data.optInt("port", port),
                 lastSeenMs = System.currentTimeMillis()
@@ -627,6 +957,8 @@ class MvChatEngine(
                 handle = peer.handle,
                 avatarColor = peer.avatarColor,
                 deviceType = peer.deviceType,
+                transport = peer.transport,
+                btMac = peer.btMac,
                 ip = peer.ip,
                 port = peer.port
             ),
@@ -644,7 +976,7 @@ class MvChatEngine(
             put("senderPort", localPort)
             put("senderDeviceType", "android")
         }
-        deliverToPeer(sess.peer, "/mv-chat/invite", reqBody, timeoutMs = 4500)
+        deliverToPeer(sess.peer, "/mv-chat/invite", reqBody, timeoutMs = 5500)
         emitState()
         chatId
     }
@@ -664,8 +996,7 @@ class MvChatEngine(
             put("responderPubSpkiBase64", MvChatCrypto.publicKeySpkiBase64(kp))
             put("authTagBase64", authTag)
         }
-        // Push directly; if Windows Firewall blocks inbound on PC, auto-queues in reverse outbox so PC pulls it!
-        deliverToPeer(sess.peer, "/mv-chat/accept", acceptBody, timeoutMs = 3500)
+        deliverToPeer(sess.peer, "/mv-chat/accept", acceptBody, timeoutMs = 5000)
 
         sess.sendChainKey = MvChatCrypto.deriveInitialChainKey(rootKey, me.profileId)
         sess.recvChainKey = MvChatCrypto.deriveInitialChainKey(rootKey, sess.peer.profileId)
@@ -705,7 +1036,6 @@ class MvChatEngine(
             val msgId = MvChatCrypto.randomHex(6)
             val sentAt = Instant.now().toString()
             val seq = sess.sendSeq
-            // Non-destructive ratchet step: old key zeroed ONLY after commit!
             val step = MvChatCrypto.deriveRatchetStep(chain, seq)
 
             val payload = JSONObject().apply {
@@ -716,7 +1046,7 @@ class MvChatEngine(
                 put("sentAt", sentAt)
             }
             val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, seq, payload)
-            deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 4500)
+            deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 5500)
 
             chain.fill(0)
             sess.sendChainKey = step.nextChainKey
@@ -758,9 +1088,7 @@ class MvChatEngine(
                         val bytes = repo.readBlob(fp.blobId)
                         blobsObj.put(fp.blobId, Base64.encodeToString(bytes, Base64.NO_WRAP))
                         bytes.fill(0)
-                    } catch (_: Exception) {
-                        // Skip missing blob
-                    }
+                    } catch (_: Exception) {}
                 }
             }
 
@@ -780,7 +1108,7 @@ class MvChatEngine(
                 })
             }
             val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, seq, payload)
-            deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 30_000)
+            deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 45_000)
 
             chain.fill(0)
             sess.sendChainKey = step.nextChainKey
@@ -826,7 +1154,7 @@ class MvChatEngine(
             val newId = if (existingIds.contains(rawItem.id)) "shr-${MvChatCrypto.randomHex(6)}" else rawItem.id
             var finalItem = rawItem.copy(
                 id = newId,
-                folderId = null, // Ensure immediately visible in Vault root
+                folderId = null,
                 deletedAt = null,
                 updatedAt = Instant.now().toString()
             )
@@ -871,9 +1199,7 @@ class MvChatEngine(
                 val packet = MvChatCrypto.encryptPacket(step.msgKey, sess.chatId, me.profileId, sess.sendSeq, payload)
                 step.nextChainKey.fill(0)
                 deliverToPeer(sess.peer, "/mv-chat/msg", packet, timeoutMs = 2500)
-            } catch (_: Exception) {
-                // Always burn local copy
-            }
+            } catch (_: Exception) {}
         } else if (sess.status == "pending-outgoing") {
             deliverToPeer(sess.peer, "/mv-chat/decline", JSONObject().put("chatId", chatId), timeoutMs = 2000)
         }
@@ -881,21 +1207,74 @@ class MvChatEngine(
         emitState()
     }
 
+    /** Bluetooth-first delivery with automatic Wi-Fi & reverse-outbox fallback! */
     private fun deliverToPeer(
         peer: MobileChatPeerInfo,
         endpoint: String,
         body: JSONObject,
         timeoutMs: Int
     ) {
-        val directOk = if (peer.ip.isNotBlank() && peer.port > 0) {
+        // 1. Primary: Bluetooth RFCOMM (zero Wi-Fi!)
+        if (peer.btMac.isNotBlank()) {
+            val btRes = callBluetoothPeer(peer.btMac, "POST", endpoint, body)
+            if (btRes != null && btRes.first in 200..299) return
+        }
+        // 2. Backup: Direct Wi-Fi LAN HTTP
+        val wifiOk = if (peer.ip.isNotBlank() && peer.port > 0) {
             postJson("http://${peer.ip}:${peer.port}$endpoint", body, timeoutMs)
         } else false
-        if (!directOk) {
+        if (!wifiOk) {
             enqueueOutbox(peer.profileId, endpoint, body)
         }
     }
 
-    private fun handleIncomingInvite(body: JSONObject, remoteIp: String): Pair<Int, JSONObject> {
+    private suspend fun dispatchChatRoute(
+        method: String,
+        rawTarget: String,
+        bodyBytes: ByteArray,
+        remoteIp: String,
+        peerBtMac: String
+    ): Pair<Int, JSONObject> {
+        val path = rawTarget.substringBefore("?")
+        val query = rawTarget.substringAfter("?", "")
+
+        if (method == "GET" && path == "/mv-chat/profile") {
+            return 200 to JSONObject().apply {
+                put("ok", true)
+                put("profile", ensureProfile().toJson())
+                put("deviceType", "android")
+                put("localIp", detectLocalIpv4())
+                put("port", localPort)
+            }
+        }
+        if (method == "GET" && path == "/mv-chat/pull") {
+            val forId = query.split("&")
+                .firstOrNull { it.startsWith("forProfileId=") }
+                ?.substringAfter("=")
+                ?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
+            return 200 to JSONObject().put("ok", true).put("frames", drainOutbox(forId))
+        }
+        if (method == "POST" && path == "/mv-chat/invite") {
+            return handleIncomingInvite(JSONObject(String(bodyBytes, Charsets.UTF_8)), remoteIp, peerBtMac)
+        }
+        if (method == "POST" && path == "/mv-chat/accept") {
+            return handleIncomingAccept(JSONObject(String(bodyBytes, Charsets.UTF_8)))
+        }
+        if (method == "POST" && path == "/mv-chat/decline") {
+            handleIncomingDecline(JSONObject(String(bodyBytes, Charsets.UTF_8)))
+            return 200 to JSONObject().put("ok", true)
+        }
+        if (method == "POST" && path == "/mv-chat/msg") {
+            return handleIncomingPacket(JSONObject(String(bodyBytes, Charsets.UTF_8)))
+        }
+        return 404 to JSONObject().put("ok", false)
+    }
+
+    private fun handleIncomingInvite(
+        body: JSONObject,
+        remoteIp: String,
+        peerBtMac: String
+    ): Pair<Int, JSONObject> {
         val chatId = body.optString("chatId")
         val salt = body.optString("saltBase64")
         val pub = body.optString("senderPubSpkiBase64")
@@ -903,19 +1282,21 @@ class MvChatEngine(
         if (chatId.isBlank() || salt.isBlank() || pub.isBlank() || pObj == null) {
             return 400 to JSONObject().put("ok", false)
         }
-        if (sessions.containsKey(chatId)) {
-            return 200 to JSONObject().put("ok", true)
-        }
+        if (sessions.containsKey(chatId)) return 200 to JSONObject().put("ok", true)
         val pid = pObj.getString("profileId")
         val known = nearbyPeers[pid]
+        val resolvedBt = peerBtMac.ifBlank { body.optString("senderBtMac", "").uppercase() }.ifBlank { known?.btMac ?: "" }
         val resolvedPort = body.optInt("senderPort", 0).let { if (it > 0) it else (known?.port ?: 0) }
+        val transport = if (resolvedBt.isNotBlank()) "bluetooth" else "wifi"
         val peer = MobileChatPeerInfo(
             profileId = pid,
             displayName = pObj.optString("displayName", "Nearby User").take(32),
             handle = pObj.optString("handle", "@user").take(24),
             avatarColor = pObj.optString("avatarColor", "#10e87a"),
             deviceType = if (body.optString("senderDeviceType") == "android") "android" else "pc",
-            ip = remoteIp.ifBlank { known?.ip ?: "127.0.0.1" },
+            transport = transport,
+            btMac = resolvedBt,
+            ip = remoteIp.ifBlank { known?.ip ?: "" },
             port = resolvedPort
         )
         sessions[chatId] = InternalMobileChatSession(
@@ -925,7 +1306,7 @@ class MvChatEngine(
             saltBase64 = salt,
             peerPubSpkiBase64 = pub
         )
-        pushNotice("${peer.displayName} invited you to Secret Chat")
+        pushNotice("${peer.displayName} invited you over ${if (transport == "bluetooth") "Bluetooth" else "Wi-Fi"}")
         emitState()
         return 200 to JSONObject().put("ok", true)
     }
@@ -980,7 +1361,6 @@ class MvChatEngine(
             if (senderId != sess.peer.profileId || seq != sess.recvSeq) {
                 return@withLock 409 to JSONObject().put("ok", false)
             }
-            // Non-destructive ratchet step: ONLY zero old key AFTER AES-GCM authenticates!
             val step = MvChatCrypto.deriveRatchetStep(recvKey, seq)
             val plain = try {
                 MvChatCrypto.decryptPacket(step.msgKey, packet)
@@ -1034,9 +1414,7 @@ class MvChatEngine(
                 )
                 if (sess.messages.size > 120) sess.messages.removeAt(0)
             }
-            if (!radarVisible) {
-                sess.unreadCount += 1
-            }
+            if (!radarVisible) sess.unreadCount += 1
             emitState()
             200 to JSONObject().put("ok", true)
         }
@@ -1073,8 +1451,6 @@ class MvChatEngine(
                 if (reqLine.size < 2) return
                 val method = reqLine[0].uppercase()
                 val rawTarget = reqLine[1]
-                val path = rawTarget.substringBefore("?")
-                val query = rawTarget.substringAfter("?", "")
                 var contentLength = 0
                 for (line in lines.drop(1)) {
                     if (line.lowercase().startsWith("content-length:")) {
@@ -1092,55 +1468,9 @@ class MvChatEngine(
                     arr
                 } else ByteArray(0)
 
-                if (method == "GET" && path == "/mv-chat/profile") {
-                    val res = JSONObject().apply {
-                        put("ok", true)
-                        put("profile", ensureProfile().toJson())
-                        put("deviceType", "android")
-                        put("port", localPort)
-                    }
-                    writeHttpJson(out, 200, res)
-                    return
-                }
-
-                if (method == "GET" && path == "/mv-chat/pull") {
-                    val forId = query.split("&")
-                        .firstOrNull { it.startsWith("forProfileId=") }
-                        ?.substringAfter("=")
-                        ?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
-                    val frames = drainOutbox(forId)
-                    writeHttpJson(out, 200, JSONObject().put("ok", true).put("frames", frames))
-                    return
-                }
-
-                if (method == "POST" && path == "/mv-chat/invite") {
-                    val (code, payload) = handleIncomingInvite(JSONObject(String(bodyBytes, Charsets.UTF_8)), remoteIp)
-                    writeHttpJson(out, code, payload)
-                    return
-                }
-
-                if (method == "POST" && path == "/mv-chat/accept") {
-                    val (code, payload) = handleIncomingAccept(JSONObject(String(bodyBytes, Charsets.UTF_8)))
-                    writeHttpJson(out, code, payload)
-                    return
-                }
-
-                if (method == "POST" && path == "/mv-chat/decline") {
-                    handleIncomingDecline(JSONObject(String(bodyBytes, Charsets.UTF_8)))
-                    writeHttpJson(out, 200, JSONObject().put("ok", true))
-                    return
-                }
-
-                if (method == "POST" && path == "/mv-chat/msg") {
-                    val (code, payload) = handleIncomingPacket(JSONObject(String(bodyBytes, Charsets.UTF_8)))
-                    writeHttpJson(out, code, payload)
-                    return
-                }
-
-                writeHttpJson(out, 404, JSONObject().put("ok", false))
-            } catch (_: Exception) {
-                // Ignore broken peer socket
-            }
+                val (code, payload) = dispatchChatRoute(method, rawTarget, bodyBytes, remoteIp, "")
+                writeHttpJson(out, code, payload)
+            } catch (_: Exception) {}
         }
     }
 
@@ -1195,26 +1525,37 @@ class MvChatEngine(
         sess.pendingVaultShares.clear()
     }
 
+    @SuppressLint("MissingPermission")
     fun stop() {
         active = false
         radarVisible = false
+        btActive = false
+        btScanning = false
         acceptJob?.cancel()
+        btAcceptJob?.cancel()
         udpRecvJob?.cancel()
         beaconJob?.cancel()
         pullJob?.cancel()
         acceptJob = null
+        btAcceptJob = null
         udpRecvJob = null
         beaconJob = null
         pullJob = null
+        try { btReceiver?.let { context.unregisterReceiver(it) } } catch (_: Exception) {}
+        btReceiver = null
+        try { getBluetoothAdapter()?.let { if (it.isDiscovering) it.cancelDiscovery() } } catch (_: Exception) {}
         releaseMulticastLock()
+        try { btServerSocket?.close() } catch (_: Exception) {}
         try { serverSocket?.close() } catch (_: Exception) {}
         try { udpSocket?.close() } catch (_: Exception) {}
+        btServerSocket = null
         serverSocket = null
         udpSocket = null
         localPort = 0
         for (sess in sessions.values) wipeSession(sess)
         sessions.clear()
         nearbyPeers.clear()
+        btDevicesMap.clear()
         outboxByPeer.clear()
         scope = null
         emitState()
@@ -1244,13 +1585,17 @@ class MvChatEngine(
         _state.value = MobileChatState(
             active = active,
             radarVisible = radarVisible,
+            btActive = btActive,
+            btScanning = btScanning,
+            btStatusText = btStatusText,
+            btDevices = btDevicesMap.values.sortedWith(compareByDescending<MobileBtDevice> { it.paired }.thenBy { it.name.lowercase() }),
             localIp = ip,
             port = localPort,
             connectCode = code,
             totalUnread = totalUnread,
             lastNotice = lastNotice,
             profile = ensureProfile(),
-            nearbyPeers = nearbyPeers.values.sortedBy { it.displayName.lowercase() },
+            nearbyPeers = nearbyPeers.values.sortedWith(compareBy<MobileNearbyPeer> { if (it.transport == "bluetooth") 0 else 1 }.thenBy { it.displayName.lowercase() }),
             sessions = sessionList
         )
     }

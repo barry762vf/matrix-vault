@@ -1,16 +1,13 @@
 import React, { useState } from 'react';
 import {
   ArrowDownLeft,
+  Bluetooth,
   Compass,
-  Cpu,
-  Flame,
-  KeyRound,
+  Copy,
   Lock,
-  MessageSquare,
-  Package,
-  ShieldCheck,
   Sparkles,
-  Tv,
+  Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { MV_CURRENT_VERSION } from '../../shared/updater';
@@ -52,153 +49,158 @@ const MiniWindowFrame: React.FC<{ title: string; badge?: string; children: React
   </div>
 );
 
-const SecretChatMockup: React.FC = () => (
-  <MiniWindowFrame title="MV · Secret Chat (Offline E2EE)" badge="SAFETY 482-910">
+const BluetoothChatMockup: React.FC = () => (
+  <MiniWindowFrame title="MV · Secret Chat (Bluetooth)" badge="ZERO WI-FI">
     <div className="space-y-2 text-[10.5px]">
-      <div className="flex items-center justify-between rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5">
-        <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
-          <MessageSquare size={12} /> @omar · Android Nearby
-        </span>
-        <span className="inline-flex items-center gap-1 text-rose-300 font-mono text-[9.5px]">
-          <Flame size={10} /> Burn
-        </span>
-      </div>
-      <div className="rounded-lg bg-[#0a2117] border border-emerald-500/30 px-2.5 py-1.5 text-white flex items-center justify-between">
-        <span className="inline-flex items-center gap-1.5">
-          <Package size={11} className="text-emerald-400" /> Shared 2 Vault Items
+      <div className="flex items-center justify-between rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1.5">
+        <span className="inline-flex items-center gap-1.5 text-cyan-300 font-semibold">
+          <Bluetooth size={12} /> HONOR Magic V3 · Bluetooth
         </span>
         <span className="px-1.5 py-0.5 rounded bg-[var(--mv-primary)] text-[#04120a] text-[9px] font-bold">
-          Save to Vault
+          Chat
         </span>
+      </div>
+      <div className="flex items-center justify-between text-[10px] font-mono text-[var(--mv-text-muted)]">
+        <span>Native RFCOMM + ECDH Ratchet</span>
+        <span className="text-emerald-300">No Router Needed</span>
       </div>
     </div>
   </MiniWindowFrame>
 );
 
-const IqdDebtMockup: React.FC = () => (
-  <MiniWindowFrame title="Money & Debt · IQD Default" badge="QUICK CHIPS">
-    <div className="space-y-2">
-      <div className="flex items-center gap-1 font-mono text-[9.5px] tabular-nums">
-        {['+5,000', '+10,000', '+25,000', '+50,000'].map((c) => (
-          <span
-            key={c}
-            className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
-          >
-            {c}
-          </span>
-        ))}
-      </div>
-      <div className="flex items-center justify-between rounded-lg bg-[#0c1411] border border-white/[0.08] px-2.5 py-1.5 text-[11px]">
-        <span className="inline-flex items-center gap-1.5 text-white font-medium">
-          <ArrowDownLeft size={12} className="text-emerald-400" /> Ali · 50,000 IQD
-        </span>
-        <div className="flex items-center gap-1">
-          <span className="px-1.5 py-0.5 rounded bg-white/10 text-white text-[9.5px]">Half</span>
-          <span className="px-1.5 py-0.5 rounded bg-[var(--mv-primary)] text-[#04120a] text-[9.5px] font-bold">
-            Settled
-          </span>
-        </div>
-      </div>
-    </div>
-  </MiniWindowFrame>
-);
-
-const LowRamCrtMockup: React.FC = () => (
-  <MiniWindowFrame title="Engine · Lower RAM & CRT Sweep" badge="LIGHTWEIGHT">
+const BalanceHeroMockup: React.FC = () => (
+  <MiniWindowFrame title="Money, Debt & Balance" badge="IQD DEFAULT">
     <div className="space-y-2 font-mono text-[10px] tabular-nums">
-      <div className="grid grid-cols-2 gap-1.5">
-        <div className="rounded-lg bg-black/60 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5 text-emerald-300">
-          <Cpu size={11} /> Compact V8 + GC
+      <div className="grid grid-cols-3 gap-1.5">
+        <div className="rounded-lg bg-black/55 border border-white/[0.07] px-2 py-1">
+          <div className="text-cyan-300 text-[9px]">CASH</div>
+          <div className="text-white font-bold">250,000</div>
         </div>
-        <div className="rounded-lg bg-black/60 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5 text-cyan-300">
-          <Tv size={11} /> Matrix CRT Wipe
+        <div className="rounded-lg bg-black/55 border border-white/[0.07] px-2 py-1">
+          <div className="text-emerald-400 text-[9px]">OWED TO ME</div>
+          <div className="text-emerald-400 font-bold">+75,000</div>
+        </div>
+        <div className="rounded-lg bg-black/55 border border-white/[0.07] px-2 py-1">
+          <div className="text-rose-400 text-[9px]">I OWE</div>
+          <div className="text-rose-400 font-bold">-25,000</div>
         </div>
       </div>
-      <div className="h-1 w-full rounded-full bg-gradient-to-r from-transparent via-[var(--mv-primary)] to-transparent opacity-80" />
+      <div className="h-1.5 w-full rounded-full bg-black/60 overflow-hidden flex">
+        <span className="h-full bg-cyan-400" style={{ width: '65%' }} />
+        <span className="h-full bg-emerald-400" style={{ width: '25%' }} />
+        <span className="h-full bg-rose-400" style={{ width: '10%' }} />
+      </div>
     </div>
   </MiniWindowFrame>
 );
 
-const PasswordsStabilityMockup: React.FC = () => (
-  <MiniWindowFrame title="Passwords · Protected Workspace" badge="CRASH-PROOF">
-    <div className="flex items-center justify-between rounded-lg bg-[#0b1310] border border-emerald-500/30 px-2.5 py-2 text-[11px]">
-      <span className="inline-flex items-center gap-2 text-white font-medium">
-        <KeyRound size={13} className="text-amber-400" /> Passwords + 2FA
-      </span>
-      <span className="inline-flex items-center gap-1 text-emerald-300 font-mono text-[10px]">
-        <ShieldCheck size={12} /> Error Boundary Guard
-      </span>
+const ByPersonMockup: React.FC = () => (
+  <MiniWindowFrame title="By Person · Per-Contact Balance" badge="1-CLICK">
+    <div className="space-y-2 text-[10.5px]">
+      <div className="flex items-center justify-between rounded-lg bg-[#0c1411] border border-white/[0.08] px-2.5 py-1.5">
+        <span className="inline-flex items-center gap-1.5 text-white font-semibold">
+          <Users size={12} className="text-emerald-400" /> Ali · 2 open · 50% repaid
+        </span>
+        <span className="font-mono text-emerald-400 font-bold">+75,000 IQD</span>
+      </div>
+      <div className="flex items-center justify-between text-[10px]">
+        <span className="inline-flex items-center gap-1 text-[var(--mv-text-muted)]">
+          <Copy size={10} /> Copy Statement
+        </span>
+        <span className="px-2 py-0.5 rounded bg-[var(--mv-primary)] text-[#04120a] font-bold">
+          Settle All
+        </span>
+      </div>
     </div>
   </MiniWindowFrame>
 );
 
-const WINDOWS_V170_GUIDES: PcFeatureGuide[] = [
+const PaymentTimelineMockup: React.FC = () => (
+  <MiniWindowFrame title="Repayment Progress & History" badge="AUDITED">
+    <div className="space-y-1.5 text-[10.5px]">
+      <div className="flex items-center justify-between">
+        <span className="inline-flex items-center gap-1 text-white">
+          <ArrowDownLeft size={11} className="text-emerald-400" /> Omar · 60% paid
+        </span>
+        <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
+          Due tomorrow
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-black/60 overflow-hidden">
+        <span className="block h-full bg-emerald-400" style={{ width: '60%' }} />
+      </div>
+      <div className="flex items-center justify-between text-[9.5px] font-mono text-[var(--mv-text-muted)]">
+        <span>+30,000 IQD recorded</span>
+        <span>Remaining 20,000 IQD</span>
+      </div>
+    </div>
+  </MiniWindowFrame>
+);
+
+const WINDOWS_V180_GUIDES: PcFeatureGuide[] = [
   {
-    title: 'Offline MV Secret Chat (PC <-> PC & PC <-> Phone)',
-    tag: 'NEW FLAGSHIP',
-    where: 'Sidebar > Vault > Secret Chat',
+    title: 'Bluetooth-First Secret Chat & Nearby Search (Zero Wi-Fi)',
+    tag: 'NEW BLUETOOTH',
+    where: 'Sidebar > Vault > Secret Chat > Search Nearby via Bluetooth',
     steps: [
-      'Open Secret Chat to appear automatically to other MV PCs and phones on the same Wi-Fi or hotspot — zero internet or cloud servers.',
-      'Tap any nearby person to start an ECDH P-256 + Forward-Secret Ratchet chat with a 6-digit Safety Code, disappearing timer, and Mutual Burn.',
-      'Click the paperclip icon inside chat to QuickShare encrypted files, photos, passwords, or money records with 1-click Save to Vault.',
+      'Upgraded MV’s native Rust Windows Bluetooth bridge (mv-bt-bridge.exe) to scan nearby phones/PCs and send encrypted Secret Chat messages & Vault QuickShare over direct Bluetooth RFCOMM.',
+      'Click Search Nearby via Bluetooth to discover nearby phones or PCs with zero Wi-Fi or router required.',
+      'Tap Connect on any listed Bluetooth device (or scan the QR) — Wi-Fi LAN stays available automatically as backup.',
     ],
-    mockup: <SecretChatMockup />,
+    mockup: <BluetoothChatMockup />,
   },
   {
-    title: 'Money & Debt Upgraded (IQD Default + Quick Chips)',
-    tag: 'MONEY & DEBT',
+    title: 'Redesigned Money, Debt & Balance Dashboard',
+    tag: 'MONEY & BALANCE',
     where: 'Sidebar > Vault > Money & Debt',
     steps: [
-      'Iraqi Dinar (IQD) is now the default currency with 1-click +5,000 / +10,000 / +25,000 / +50,000 / +100,000 stack chips.',
-      'Use the new Half button for instant 50% partial repayments, inline Edit on any entry, and live per-currency totals.',
-      'Search entries instantly by person name, note, or currency.',
+      'See Net Position, Wallet / Cash Balance, Owed to Me, and I Owe in one clean hero card with a proportional visual cashflow bar.',
+      'Switch cleanly between currencies (IQD default, USD, SAR, EUR) without mixing totals.',
+      'Track Wallet Cash, Expenses, and Debts from the same fast 4-type composer with 1-click amount chips.',
     ],
-    mockup: <IqdDebtMockup />,
+    mockup: <BalanceHeroMockup />,
   },
   {
-    title: 'Lower Backend RAM & Matrix CRT Section Transitions',
-    tag: 'PERFORMANCE',
-    where: 'Settings > Security & RAM · Automatic Everywhere',
+    title: 'Per-Person Debt Balances & 1-Click Statements',
+    tag: 'BY PERSON',
+    where: 'Money & Debt > By Person Tab',
     steps: [
-      'Disabled unused Chromium HTTP/shader/extension caches, tightened V8 heap compaction, and added on-demand garbage collection on lock and minimize.',
-      'Check live Heap & RSS memory or click Optimize RAM Now inside Settings.',
-      'Switching between Overview, Passwords, Money, People, and Secret Chat now plays a subtle 235ms Matrix CRT scanline sweep.',
+      'Switch to By Person to automatically group multiple debts under each person and see your exact net balance with them.',
+      'Click Copy Statement to copy a clean balance summary ready to paste into Secret Chat.',
+      'Click Settle All to close every open record for that person in one click.',
     ],
-    mockup: <LowRamCrtMockup />,
+    mockup: <ByPersonMockup />,
   },
   {
-    title: 'Passwords Black-Screen Fix & Crash Protection',
-    tag: 'STABILITY FIX',
-    where: 'Sidebar > Vault > Passwords',
+    title: 'Repayment Progress Bars, Payment History & Due Alerts',
+    tag: 'TRACKING',
+    where: 'Money & Debt > Any Active Entry',
     steps: [
-      'Fixed the React hook ordering issue that caused a black screen when opening Passwords on Windows.',
-      'Added a permanent Workspace Error Boundary around every workspace so an unexpected error can never blank the app.',
-      'Secret Chat radar stays 100% unloaded (0 MB RAM) until opened and auto-wipes all keys on leave or lock.',
+      'Every partial payment now logs a timestamped Payment History entry and updates a visual progress bar.',
+      'Set quick due dates (Tomorrow, +7d, +30d) to see Due Soon and Overdue urgency badges automatically.',
+      'Use Recent People chips when logging new debts so you never have to retype names.',
     ],
-    mockup: <PasswordsStabilityMockup />,
+    mockup: <PaymentTimelineMockup />,
   },
 ];
 
 const WINDOWS_PREVIOUS_NOTES: Array<{ version: string; bullets: string[] }> = [
   {
+    version: '1.7.1',
+    bullets: [
+      'Hardened Secret Chat forward-secret ratchet, added Firewall-proof reverse outbox pull, Quick Connect QR, and kept active chats alive across tab switches.',
+    ],
+  },
+  {
+    version: '1.7.0',
+    bullets: [
+      'Launched Offline MV Secret Chat (ECDH P-256 + Ratchet + Vault QuickShare), IQD default currency, lower PC backend RAM, CRT section sweeps, and Passwords crash fix.',
+    ],
+  },
+  {
     version: '1.6.0',
     bullets: [
-      'Added encrypted Money & Debt ledger, safe 1-click Login Assist with quick app presets, and redesigned readable Intel Map.',
-      'Curated 5 OLED studio themes, tactile studio audio engine, and automatic update notifications on first open.',
-    ],
-  },
-  {
-    version: '1.5.0',
-    bullets: [
-      'Windows Quick-Unlock PIN (DPAPI) with 5-attempt auto-wipe.',
-      'Global Ctrl+Shift+Space Spotlight shortcut from anywhere on Windows.',
-      'Trusted Devices 1-Tap Re-Sync without re-scanning QR codes + 100 MB fast sync.',
-    ],
-  },
-  {
-    version: '1.4.1',
-    bullets: [
-      'Anti-Slop desktop UI cleanup, embedded Windows PE metadata, and Portable ZIP release.',
+      'Encrypted Money & Debt ledger, safe 1-click Login Assist, readable Intel Map, and 5 OLED studio themes.',
     ],
   },
 ];
@@ -282,11 +284,11 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
         <div className="flex-1 overflow-auto p-6 space-y-4">
           {tab === 'latest' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {WINDOWS_V170_GUIDES.map((guide, idx) => (
+              {WINDOWS_V180_GUIDES.map((guide, idx) => (
                 <article
                   key={guide.title}
                   className={`rounded-xl border border-white/[0.08] bg-black/30 p-4 flex flex-col gap-3 ${
-                    idx === WINDOWS_V170_GUIDES.length - 1 && WINDOWS_V170_GUIDES.length % 2 === 1
+                    idx === WINDOWS_V180_GUIDES.length - 1 && WINDOWS_V180_GUIDES.length % 2 === 1
                       ? 'md:col-span-2'
                       : ''
                   }`}
@@ -339,7 +341,8 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose, autoO
 
         <footer className="px-6 py-3.5 border-t border-white/[0.08] bg-black/25 flex items-center justify-between gap-3 shrink-0">
           <span className="text-[11px] text-[var(--mv-text-muted)] inline-flex items-center gap-1.5">
-            <Lock size={12} className="text-[var(--mv-primary)]" />
+            <Wallet size={12} className="text-[var(--mv-primary)]" />
+            <Lock size={11} className="text-cyan-400" />
             Windows Desktop release notes · Android Mobile shows its own mobile-only guide
           </span>
           <button

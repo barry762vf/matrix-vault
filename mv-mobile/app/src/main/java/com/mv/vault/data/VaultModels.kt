@@ -155,6 +155,29 @@ data class MvNotePayload(
     }
 }
 
+data class MvFinancePayment(
+    val id: String,
+    val amount: Double,
+    val at: String,
+    val note: String = ""
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("amount", amount)
+        put("at", at)
+        if (note.isNotBlank()) put("note", note)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MvFinancePayment = MvFinancePayment(
+            id = o.optString("id"),
+            amount = o.optDouble("amount", 0.0),
+            at = o.optString("at"),
+            note = o.optString("note")
+        )
+    }
+}
+
 data class MvFinancePayload(
     val entryType: String = "owed-to-me", // "owed-to-me" | "i-owe" | "cash" | "expense"
     val counterparty: String = "",
@@ -163,7 +186,8 @@ data class MvFinancePayload(
     val currency: String = "IQD",
     val settled: Boolean = false,
     val dueDate: String = "",
-    val note: String = ""
+    val note: String = "",
+    val payments: List<MvFinancePayment> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("entryType", entryType)
@@ -174,19 +198,31 @@ data class MvFinancePayload(
         put("settled", settled)
         if (dueDate.isNotBlank()) put("dueDate", dueDate)
         if (note.isNotBlank()) put("note", note)
+        if (payments.isNotEmpty()) {
+            put("payments", JSONArray().apply { payments.forEach { put(it.toJson()) } })
+        }
     }
 
     companion object {
-        fun fromJson(o: JSONObject): MvFinancePayload = MvFinancePayload(
-            entryType = o.optString("entryType", "owed-to-me"),
-            counterparty = o.optString("counterparty"),
-            amount = o.optDouble("amount", 0.0),
-            paidAmount = o.optDouble("paidAmount", 0.0),
-            currency = o.optString("currency", "IQD").ifBlank { "IQD" },
-            settled = o.optBoolean("settled", false),
-            dueDate = o.optString("dueDate"),
-            note = o.optString("note")
-        )
+        fun fromJson(o: JSONObject): MvFinancePayload {
+            val pArr = o.optJSONArray("payments")
+            val payList = if (pArr != null) {
+                (0 until pArr.length()).mapNotNull { idx ->
+                    pArr.optJSONObject(idx)?.let { MvFinancePayment.fromJson(it) }
+                }
+            } else emptyList()
+            return MvFinancePayload(
+                entryType = o.optString("entryType", "owed-to-me"),
+                counterparty = o.optString("counterparty"),
+                amount = o.optDouble("amount", 0.0),
+                paidAmount = o.optDouble("paidAmount", 0.0),
+                currency = o.optString("currency", "IQD").ifBlank { "IQD" },
+                settled = o.optBoolean("settled", false),
+                dueDate = o.optString("dueDate"),
+                note = o.optString("note"),
+                payments = payList
+            )
+        }
     }
 }
 

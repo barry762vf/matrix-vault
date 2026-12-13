@@ -1,18 +1,23 @@
 package com.mv.vault.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -22,11 +27,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mv.vault.data.MvFinancePayload
+import com.mv.vault.data.MvFinancePayment
 import com.mv.vault.data.MvItem
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private fun fmtMoney(amount: Double, currency: String): String {
     val nf = NumberFormat.getNumberInstance(Locale.US).apply {
@@ -36,78 +46,252 @@ private fun fmtMoney(amount: Double, currency: String): String {
     return "${nf.format(amount)} $currency"
 }
 
+private fun describeDueMobile(dueDate: String): Pair<String, String>? {
+    if (dueDate.isBlank()) return null
+    return try {
+        val target = LocalDate.parse(dueDate)
+        val diff = ChronoUnit.DAYS.between(LocalDate.now(), target)
+        when {
+            diff < 0L -> "${abs(diff)}d overdue" to "overdue"
+            diff == 0L -> "Due today" to "soon"
+            diff == 1L -> "Due tomorrow" to "soon"
+            diff <= 5L -> "Due in ${diff}d" to "soon"
+            else -> "Due $dueDate" to "normal"
+        }
+    } catch (_: Exception) {
+        dueDate to "normal"
+    }
+}
+
+private data class MobilePersonBalance(
+    val name: String,
+    val owedToMe: Double,
+    val iOwe: Double,
+    val totalOriginal: Double,
+    val totalPaid: Double,
+    val items: List<MvItem>
+) {
+    val net: Double get() = owedToMe - iOwe
+    val paidPct: Int get() = if (totalOriginal > 0.0) ((totalPaid / totalOriginal) * 100.0).roundToInt().coerceIn(0, 100) else 0
+}
+
 @Composable
 fun FinanceWorkspaceMobile(
     items: List<MvItem>,
     palette: MvPalette,
     onCreateItem: (MvItem) -> Unit,
     onUpdateItem: (MvItem) -> Unit,
-    onDeleteItem: (String) -> Unit
+    onDeleteItem: (String) -> Unit,
+    onCopyText: (String, String) -> Unit = { _, _ -> }
 ) {
     var entryType by remember { mutableStateOf("owed-to-me") }
     var who by remember { mutableStateOf("") }
     var amountStr by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf("IQD") }
+    var selectedCurrency by remember { mutableStateOf("IQD") }
+    var showOptional by remember { mutableStateOf(false) }
+    var dueDate by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+
+    var viewMode by remember { mutableStateOf("entries") } // "entries" | "people"
     var filter by remember { mutableStateOf("all") }
+    var search by remember { mutableStateOf("") }
     var partialTarget by remember { mutableStateOf<MvItem?>(null) }
     var partialText by remember { mutableStateOf("") }
+    var editTarget by remember { mutableStateOf<MvItem?>(null) }
+    var expandedHistoryId by remember { mutableStateOf<String?>(null) }
 
     val currencies = listOf("IQD", "USD", "EUR", "SAR", "AED", "JOD", "EGP")
-    val quickChips = if (currency == "IQD") listOf(5000, 10000, 25000, 50000) else listOf(10, 25, 50, 100)
+    val activeCurrencies = remember(items) {
+        val set = LinkedHashSet<String>()
+        set.add("IQD")
+        items.forEach { it.finance?.currency?.takeIf { c -> c.isNotBlank() }?.let(set::add) }
+        set.toList()
+    }
+    val effectiveCurr = if (selectedCurrency in activeCurrencies) selectedCurrency else activeCurrencies.first()
+    val quickChips = if (currency == "IQD") listOf(5000, 10000, 25000, 50000, 100000) else listOf(10, 25, 50, 100)
 
-    val primaryCurr = items.firstOrNull { it.finance?.settled == false }?.finance?.currency ?: currency
-    val owedToMe = items.filter { it.finance?.settled == false && it.finance.currency == primaryCurr && it.finance.entryType == "owed-to-me" }
+    val currItems = remember(items, effectiveCurr) {
+        items.filter { (it.finance?.currency?.ifBlank { "IQD" } ?: "IQD") == effectiveCurr }
+    }
+    val owedToMe = currItems.filter { it.finance?.settled == false && it.finance.entryType == "owed-to-me" }
         .sumOf { (it.finance!!.amount - it.finance.paidAmount).coerceAtLeast(0.0) }
-    val iOwe = items.filter { it.finance?.settled == false && it.finance.currency == primaryCurr && it.finance.entryType == "i-owe" }
+    val iOwe = currItems.filter { it.finance?.settled == false && it.finance.entryType == "i-owe" }
         .sumOf { (it.finance!!.amount - it.finance.paidAmount).coerceAtLeast(0.0) }
-    val cashTotal = items.filter { it.finance?.settled == false && it.finance.currency == primaryCurr && it.finance.entryType == "cash" }
+    val cashTotal = currItems.filter { it.finance?.settled == false && it.finance.entryType == "cash" }
         .sumOf { (it.finance!!.amount - it.finance.paidAmount).coerceAtLeast(0.0) }
-    val net = owedToMe + cashTotal - iOwe
+    val expenseTotal = currItems.filter { it.finance?.entryType == "expense" }
+        .sumOf { it.finance!!.amount }
+    val net = cashTotal + owedToMe - iOwe
+    val totalMag = (cashTotal + owedToMe + iOwe).coerceAtLeast(1.0)
+    val cashRatio = (cashTotal / totalMag).toFloat().coerceIn(0f, 1f)
+    val owedRatio = (owedToMe / totalMag).toFloat().coerceIn(0f, 1f)
+    val debtRatio = (iOwe / totalMag).toFloat().coerceIn(0f, 1f)
 
-    val filtered = remember(items, filter) {
-        items.filter { it ->
+    val recentPeople = remember(items) {
+        items.mapNotNull { it.finance?.takeIf { f -> f.entryType == "owed-to-me" || f.entryType == "i-owe" }?.counterparty?.trim()?.ifBlank { null } }
+            .distinctBy { it.lowercase() }
+            .take(6)
+    }
+
+    val personBalances = remember(currItems, search) {
+        val q = search.trim().lowercase()
+        val map = LinkedHashMap<String, MutableList<MvItem>>()
+        for (it in currItems) {
+            val f = it.finance ?: continue
+            if (f.settled || (f.entryType != "owed-to-me" && f.entryType != "i-owe")) continue
+            val name = f.counterparty.ifBlank { it.title }.trim()
+            if (q.isNotEmpty() && !name.lowercase().contains(q)) continue
+            map.getOrPut(name.lowercase()) { mutableListOf() }.add(it)
+        }
+        map.values.map { list ->
+            val displayName = list.first().finance!!.counterparty.ifBlank { list.first().title }.trim()
+            var om = 0.0; var io = 0.0; var orig = 0.0; var pd = 0.0
+            for (it in list) {
+                val f = it.finance!!
+                val rem = (f.amount - f.paidAmount).coerceAtLeast(0.0)
+                if (f.entryType == "owed-to-me") om += rem else io += rem
+                orig += f.amount
+                pd += f.paidAmount.coerceAtMost(f.amount)
+            }
+            MobilePersonBalance(displayName, om, io, orig, pd, list)
+        }.sortedByDescending { abs(it.net) }
+    }
+
+    val filtered = remember(currItems, filter, search) {
+        val q = search.trim().lowercase()
+        currItems.filter { it ->
             val f = it.finance ?: return@filter false
-            when (filter) {
+            val passTab = when (filter) {
                 "settled" -> f.settled
                 "all" -> !f.settled
+                "expense" -> f.entryType == "expense"
                 else -> !f.settled && f.entryType == filter
             }
+            if (!passTab) return@filter false
+            if (q.isEmpty()) true
+            else "${f.counterparty} ${it.title} ${f.note} ${f.currency}".lowercase().contains(q)
         }
+    }
+
+    fun settleItem(item: MvItem, settled: Boolean) {
+        val f = item.finance ?: return
+        val rem = (f.amount - f.paidAmount).coerceAtLeast(0.0)
+        val nextPayments = if (settled && rem > 0.0) {
+            listOf(MvFinancePayment("pay-${UUID.randomUUID().toString().take(8)}", rem, Instant.now().toString(), "Settled in full")) + f.payments
+        } else f.payments
+        onUpdateItem(
+            item.copy(
+                updatedAt = Instant.now().toString(),
+                finance = f.copy(
+                    settled = settled,
+                    paidAmount = if (settled) f.amount else f.paidAmount.coerceAtMost(f.amount),
+                    payments = nextPayments.take(30)
+                )
+            )
+        )
     }
 
     LazyColumn(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Compact Balance Summary
-        item {
-            Surface(
-                color = palette.panel.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("OWED TO ME", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("+${fmtMoney(owedToMe, primaryCurr)}", color = palette.primary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    }
-                    Column {
-                        Text("I OWE", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("-${fmtMoney(iOwe, primaryCurr)}", color = palette.danger, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("NET", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${if (net >= 0) "+" else ""}${fmtMoney(net, primaryCurr)}", color = Color.White, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        // Currency Switcher Strip
+        if (activeCurrencies.size > 1) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(activeCurrencies) { c ->
+                        FilterChip(
+                            selected = effectiveCurr == c,
+                            onClick = { selectedCurrency = c; currency = c },
+                            label = { Text(c, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
+                        )
                     }
                 }
             }
         }
 
-        // Smooth 3-Field Quick-Add Card with IQD Quick-Stack Chips
+        // HERO BALANCE DASHBOARD CARD
+        item {
+            Surface(
+                color = palette.panel.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                        Column {
+                            Text("NET POSITION ($effectiveCurr)", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                            Text(
+                                "${if (net > 0) "+" else ""}${fmtMoney(net, effectiveCurr)}",
+                                color = when {
+                                    net > 0 -> palette.primaryBright
+                                    net < 0 -> palette.danger
+                                    else -> Color.White
+                                },
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 21.sp
+                            )
+                        }
+                        Surface(
+                            color = palette.elevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.border)
+                        ) {
+                            Text(
+                                "${personBalances.size} people",
+                                color = palette.muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // 3 Sub-Metrics Row (Wallet Cash | Owed to Me | I Owe)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("WALLET CASH", color = palette.accent, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(fmtMoney(cashTotal, effectiveCurr), color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("OWED TO ME", color = palette.primary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("+${fmtMoney(owedToMe, effectiveCurr)}", color = palette.primary, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                            Text("I OWE", color = palette.danger, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("-${fmtMoney(iOwe, effectiveCurr)}", color = palette.danger, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    // Visual Proportional Balance Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.bg)
+                    ) {
+                        if (cashRatio > 0f) Box(Modifier.fillMaxHeight().weight(cashRatio).background(palette.accent))
+                        if (owedRatio > 0f) Box(Modifier.fillMaxHeight().weight(owedRatio).background(palette.primary))
+                        if (debtRatio > 0f) Box(Modifier.fillMaxHeight().weight(debtRatio).background(palette.danger))
+                    }
+
+                    if (expenseTotal > 0.0) {
+                        Text(
+                            "Recorded expenses: ${fmtMoney(expenseTotal, effectiveCurr)}",
+                            color = palette.amber,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+        }
+
+        // SMART QUICK-ADD CARD (4 Types + Quick Chips + Recent People + Optional Due Date)
         item {
             Surface(
                 color = palette.panel.copy(alpha = 0.94f),
@@ -116,23 +300,43 @@ fun FinanceWorkspaceMobile(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf("owed-to-me" to "Owes Me", "i-owe" to "I Owe", "cash" to "Cash").forEach { (id, lbl) ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val types = listOf("owed-to-me" to "Owes Me", "i-owe" to "I Owe", "cash" to "Cash", "expense" to "Expense")
+                        items(types) { (id, lbl) ->
                             FilterChip(
                                 selected = entryType == id,
                                 onClick = { entryType = id },
-                                label = { Text(lbl, fontSize = 12.sp, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                label = { Text(lbl, fontSize = 11.5.sp, maxLines = 1) }
                             )
                         }
                     }
                     OutlinedTextField(
                         value = who,
                         onValueChange = { who = it },
-                        label = { Text(if (entryType == "cash") "Cash / Savings Label" else "Person or Place") },
+                        label = {
+                            Text(
+                                when (entryType) {
+                                    "cash" -> "Wallet / Cash Label"
+                                    "expense" -> "Expense (Coffee, Rent...)"
+                                    else -> "Person Name"
+                                }
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (recentPeople.isNotEmpty() && (entryType == "owed-to-me" || entryType == "i-owe")) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(recentPeople) { name ->
+                                AssistChip(
+                                    onClick = { who = name },
+                                    label = { Text(name, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = amountStr,
@@ -154,7 +358,7 @@ fun FinanceWorkspaceMobile(
                                     title = who.trim(),
                                     tags = listOf(entryType, currency),
                                     favorite = false,
-                                    notes = "",
+                                    notes = note.trim(),
                                     createdAt = now,
                                     updatedAt = now,
                                     finance = MvFinancePayload(
@@ -163,12 +367,19 @@ fun FinanceWorkspaceMobile(
                                         amount = amt,
                                         paidAmount = 0.0,
                                         currency = currency,
-                                        settled = false
+                                        settled = entryType == "expense",
+                                        dueDate = dueDate.trim(),
+                                        note = note.trim(),
+                                        payments = emptyList()
                                     )
                                 )
                                 onCreateItem(item)
+                                selectedCurrency = currency
                                 who = ""
                                 amountStr = ""
+                                dueDate = ""
+                                note = ""
+                                showOptional = false
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
                             shape = RoundedCornerShape(12.dp),
@@ -180,26 +391,61 @@ fun FinanceWorkspaceMobile(
                         }
                     }
 
-                    // 1-Tap Quick Amount Stack Chips (IQD / USD)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(quickChips) { amt ->
                             AssistChip(
                                 onClick = {
                                     val cur = amountStr.toDoubleOrNull() ?: 0.0
-                                    val next = (cur + amt).toLong()
-                                    amountStr = next.toString()
+                                    amountStr = (cur + amt).toLong().toString()
                                 },
-                                label = { Text("+${NumberFormat.getNumberInstance(Locale.US).format(amt)}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace) }
+                                label = { Text("+${NumberFormat.getNumberInstance(Locale.US).format(amt)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
                             )
+                        }
+                        if (amountStr.isNotBlank()) {
+                            item {
+                                AssistChip(onClick = { amountStr = "" }, label = { Text("Clear", fontSize = 11.sp) })
+                            }
                         }
                     }
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(currencies) { c ->
-                            FilterChip(
-                                selected = currency == c,
-                                onClick = { currency = c },
-                                label = { Text(c, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(currencies) { c ->
+                                FilterChip(
+                                    selected = currency == c,
+                                    onClick = { currency = c },
+                                    label = { Text(c, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
+                                )
+                            }
+                        }
+                        Text(
+                            if (showOptional) "Less" else "+ Details",
+                            color = palette.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { showOptional = !showOptional }.padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
+                        )
+                    }
+
+                    if (showOptional) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val presets = listOf("Tomorrow" to 1L, "+7d" to 7L, "+30d" to 30L)
+                                items(presets) { (lbl, days) ->
+                                    val dStr = LocalDate.now().plusDays(days).toString()
+                                    FilterChip(
+                                        selected = dueDate == dStr,
+                                        onClick = { dueDate = if (dueDate == dStr) "" else dStr },
+                                        label = { Text(lbl, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = note,
+                                onValueChange = { note = it },
+                                label = { Text("Optional Note") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -207,30 +453,140 @@ fun FinanceWorkspaceMobile(
             }
         }
 
-        // Filter Chips
+        // VIEW SWITCHER (Entries vs By Person) + Search
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val tabs = listOf("all" to "Active", "owed-to-me" to "Owes Me", "i-owe" to "I Owe", "cash" to "Cash", "settled" to "Settled")
-                items(tabs) { (id, lbl) ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     FilterChip(
-                        selected = filter == id,
-                        onClick = { filter = id },
-                        label = { Text(lbl, fontSize = 12.sp) }
+                        selected = viewMode == "entries",
+                        onClick = { viewMode = "entries" },
+                        label = { Text("Entries", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, null, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = viewMode == "people",
+                        onClick = { viewMode = "people" },
+                        label = { Text("By Person (${personBalances.size})", fontSize = 12.sp, maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Default.People, null, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.weight(1f)
                     )
                 }
+
+                if (viewMode == "entries") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val tabs = listOf("all" to "Active", "owed-to-me" to "Owes Me", "i-owe" to "I Owe", "cash" to "Cash", "expense" to "Expenses", "settled" to "Settled")
+                        items(tabs) { (id, lbl) ->
+                            FilterChip(
+                                selected = filter == id,
+                                onClick = { filter = id },
+                                label = { Text(lbl, fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search person or note...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, null, tint = palette.muted, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
-        if (filtered.isEmpty()) {
+        // BY PERSON VIEW
+        if (viewMode == "people") {
+            if (personBalances.isEmpty()) {
+                item {
+                    Surface(color = palette.panel.copy(alpha = 0.85f), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "No active per-person debts in $effectiveCurr.",
+                            color = palette.muted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            } else {
+                items(personBalances, key = { it.name }) { p ->
+                    val owedToMeDir = p.net >= 0.0
+                    val stmt = "${p.name} — ${
+                        if (p.net > 0) "Owes me ${fmtMoney(p.net, effectiveCurr)}"
+                        else if (p.net < 0) "I owe ${fmtMoney(abs(p.net), effectiveCurr)}"
+                        else "Balanced"
+                    } (${p.items.size} open)"
+                    Surface(
+                        color = palette.panel.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(15.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        Modifier.size(36.dp).clip(CircleShape).background((if (owedToMeDir) palette.primary else palette.danger).copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(p.name.take(1).uppercase(), color = if (owedToMeDir) palette.primaryBright else palette.danger, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(p.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${p.items.size} open${if (p.totalPaid > 0) " · ${p.paidPct}% paid" else ""}", color = palette.muted, fontSize = 11.5.sp)
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        "${if (p.net > 0) "+" else if (p.net < 0) "-" else ""}${fmtMoney(abs(p.net), effectiveCurr)}",
+                                        color = if (owedToMeDir) palette.primary else palette.danger,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(if (p.net > 0) "Owes you" else if (p.net < 0) "You owe" else "Even", color = palette.muted, fontSize = 10.5.sp)
+                                }
+                            }
+                            if (p.totalPaid > 0.0) {
+                                LinearProgressIndicator(
+                                    progress = { p.paidPct / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                    color = if (owedToMeDir) palette.primary else palette.danger,
+                                    trackColor = palette.bg
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onCopyText(stmt, "${p.name} Statement") },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Statement", fontSize = 11.5.sp, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { p.items.forEach { settleItem(it, true) } },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color.Black),
+                                    contentPadding = PaddingValues(vertical = 6.dp)
+                                ) {
+                                    Text("Settle All", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (filtered.isEmpty()) {
             item {
-                Surface(
-                    color = palette.panel.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Surface(color = palette.panel.copy(alpha = 0.85f), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "No entries yet — enter a name and tap a quick IQD chip above.",
+                        "No entries in this view for $effectiveCurr. Add one above in seconds.",
                         color = palette.muted,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(20.dp)
@@ -239,89 +595,144 @@ fun FinanceWorkspaceMobile(
             }
         } else {
             items(filtered, key = { it.id }) { item ->
-                val f = item.finance ?: return@items
-                val rem = (f.amount - f.paidAmount).coerceAtLeast(0.0)
+                val f = item.finance!!
+                val paid = f.paidAmount.coerceAtMost(f.amount)
+                val rem = (f.amount - paid).coerceAtLeast(0.0)
+                val paidPct = if (f.amount > 0.0) ((paid / f.amount) * 100.0).roundToInt().coerceIn(0, 100) else 0
+                val due = if (!f.settled) describeDueMobile(f.dueDate) else null
                 val accent = when (f.entryType) {
-                    "owed-to-me" -> palette.primary
                     "i-owe" -> palette.danger
-                    else -> palette.sky
+                    "cash" -> palette.accent
+                    "expense" -> palette.amber
+                    else -> palette.primary
                 }
+                val histExpanded = expandedHistoryId == item.id
+                val stmt = "${f.counterparty.ifBlank { item.title }}: Remaining ${fmtMoney(rem, f.currency)} (Total ${fmtMoney(f.amount, f.currency)})"
+
                 Surface(
-                    color = palette.elevated.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = palette.panel.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(15.dp),
                     border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        f.counterparty.ifBlank { item.title },
+                                        color = if (f.settled && f.entryType != "expense") palette.muted else Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.5.sp,
+                                        textDecoration = if (f.settled && f.entryType != "expense") TextDecoration.LineThrough else TextDecoration.None,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (due != null) {
+                                        val dueCol = when (due.second) {
+                                            "overdue" -> palette.danger
+                                            "soon" -> palette.amber
+                                            else -> palette.muted
+                                        }
+                                        Surface(color = dueCol.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                                            Text(due.first, color = dueCol, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                        }
+                                    }
+                                }
                                 Text(
-                                    f.counterparty.ifBlank { item.title },
-                                    color = if (f.settled) palette.muted else Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
-                                    textDecoration = if (f.settled) TextDecoration.LineThrough else TextDecoration.None,
+                                    buildString {
+                                        append(
+                                            when (f.entryType) {
+                                                "i-owe" -> "I owe"
+                                                "cash" -> "Wallet cash"
+                                                "expense" -> "Expense"
+                                                else -> "Owes me"
+                                            }
+                                        )
+                                        if (paid > 0.0 && !f.settled) append(" · Paid ${fmtMoney(paid, f.currency)} ($paidPct%)")
+                                        if (f.note.isNotBlank()) append(" · ${f.note}")
+                                    },
+                                    color = palette.muted,
+                                    fontSize = 11.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    when {
-                                        f.paidAmount > 0.0 && !f.settled -> "Paid ${fmtMoney(f.paidAmount, f.currency)} of ${fmtMoney(f.amount, f.currency)}"
-                                        f.entryType == "owed-to-me" -> "Owes you"
-                                        f.entryType == "i-owe" -> "You owe"
-                                        else -> "Cash / Savings"
-                                    },
-                                    color = palette.muted,
-                                    fontSize = 12.sp
-                                )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                "${if (f.entryType == "owed-to-me") "+" else if (f.entryType == "i-owe") "-" else ""}${fmtMoney(if (f.settled) f.amount else rem, f.currency)}",
-                                color = if (f.settled) palette.muted else accent,
-                                fontWeight = FontWeight.Bold,
+                                "${if (f.entryType == "i-owe" || f.entryType == "expense") "-" else if (f.entryType == "owed-to-me") "+" else ""}${fmtMoney(if (f.settled || f.entryType == "expense") f.amount else rem, f.currency)}",
+                                color = accent,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 14.5.sp
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (!f.settled && f.entryType != "cash") {
+                        if (paid > 0.0 && !f.settled) {
+                            LinearProgressIndicator(
+                                progress = { paidPct / 100f },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                color = accent,
+                                trackColor = palette.bg
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!f.settled && f.entryType != "expense") {
                                 OutlinedButton(
                                     onClick = { partialTarget = item; partialText = "" },
-                                    border = BorderStroke(1.dp, palette.border),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(34.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
-                                    Text("+ Pay", color = Color.White, fontSize = 12.sp)
+                                    Text("+ Pay", fontSize = 11.5.sp, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { settleItem(item, true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Settled", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            } else if (f.settled && f.entryType != "expense") {
+                                OutlinedButton(
+                                    onClick = { settleItem(item, false) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Reopen", fontSize = 11.5.sp, maxLines = 1)
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    val nextSettled = !f.settled
-                                    onUpdateItem(item.copy(
-                                        updatedAt = Instant.now().toString(),
-                                        finance = f.copy(
-                                            settled = nextSettled,
-                                            paidAmount = if (nextSettled) f.amount else f.paidAmount
-                                        )
-                                    ))
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (f.settled) palette.bg else palette.primary.copy(alpha = 0.2f),
-                                    contentColor = if (f.settled) palette.muted else palette.primaryBright
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Text(if (f.settled) "Reopen" else "Mark Settled", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
                             Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { onDeleteItem(item.id) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Trash", tint = palette.muted, modifier = Modifier.size(18.dp))
+                            if (f.payments.isNotEmpty()) {
+                                IconButton(onClick = { expandedHistoryId = if (histExpanded) null else item.id }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.History, contentDescription = "History", tint = palette.primary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            IconButton(onClick = { onCopyText(stmt, "Statement") }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = palette.muted, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(onClick = { editTarget = item }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = palette.muted, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(onClick = { onDeleteItem(item.id) }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Trash", tint = palette.danger, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        if (histExpanded && f.payments.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.bg)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("PAYMENT HISTORY (${f.payments.size})", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                f.payments.forEach { p ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("+${fmtMoney(p.amount, f.currency)}", color = palette.primaryBright, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
+                                        Text(p.at.take(10), color = palette.muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -330,15 +741,21 @@ fun FinanceWorkspaceMobile(
         }
     }
 
+    // Partial Repayment Dialog
     val pt = partialTarget
     if (pt != null && pt.finance != null) {
-        val rem = (pt.finance.amount - pt.finance.paidAmount).coerceAtLeast(0.0)
+        val remAmt = (pt.finance.amount - pt.finance.paidAmount).coerceAtLeast(0.0)
         AlertDialog(
             onDismissRequest = { partialTarget = null },
             containerColor = palette.panel,
             title = { Text("Record Partial Payment", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Remaining for ${pt.finance.counterparty}: ${fmtMoney(remAmt, pt.finance.currency)}",
+                        color = palette.muted,
+                        fontSize = 13.sp
+                    )
                     OutlinedTextField(
                         value = partialText,
                         onValueChange = { partialText = it },
@@ -347,31 +764,92 @@ fun FinanceWorkspaceMobile(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        onClick = { partialText = (rem / 2.0).toLong().coerceAtLeast(1L).toString() },
-                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Pay Half (${fmtMoney(rem / 2.0, pt.finance.currency)})", color = palette.primaryBright, fontSize = 12.5.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistChip(
+                            onClick = { partialText = (remAmt / 2.0).toLong().coerceAtLeast(1L).toString() },
+                            label = { Text("Pay Half", fontSize = 11.5.sp) }
+                        )
+                        AssistChip(
+                            onClick = { partialText = remAmt.toLong().coerceAtLeast(1L).toString() },
+                            label = { Text("Full", fontSize = 11.5.sp) }
+                        )
                     }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val add = partialText.toDoubleOrNull() ?: return@Button
-                        if (add <= 0.0) return@Button
-                        val nextPaid = (pt.finance.paidAmount + add).coerceAtMost(pt.finance.amount)
-                        onUpdateItem(pt.copy(
-                            updatedAt = Instant.now().toString(),
-                            finance = pt.finance.copy(paidAmount = nextPaid, settled = nextPaid >= pt.finance.amount)
-                        ))
+                        val add = partialText.toDoubleOrNull() ?: 0.0
+                        if (add > 0.0) {
+                            val applied = add.coerceAtMost(remAmt)
+                            val nextPaid = (pt.finance.paidAmount + applied).coerceAtMost(pt.finance.amount)
+                            val payment = MvFinancePayment("pay-${UUID.randomUUID().toString().take(8)}", applied, Instant.now().toString())
+                            onUpdateItem(
+                                pt.copy(
+                                    updatedAt = Instant.now().toString(),
+                                    finance = pt.finance.copy(
+                                        paidAmount = nextPaid,
+                                        settled = nextPaid >= pt.finance.amount,
+                                        payments = (listOf(payment) + pt.finance.payments).take(30)
+                                    )
+                                )
+                            )
+                        }
                         partialTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
                 ) { Text("Save", fontWeight = FontWeight.Bold) }
             },
-            dismissButton = { TextButton(onClick = { partialTarget = null }) { Text("Cancel", color = palette.muted) } }
+            dismissButton = {
+                TextButton(onClick = { partialTarget = null }) { Text("Cancel", color = palette.muted) }
+            }
+        )
+    }
+
+    // Inline Edit Dialog
+    val et = editTarget
+    if (et != null && et.finance != null) {
+        var eWho by remember(et.id) { mutableStateOf(et.finance.counterparty.ifBlank { et.title }) }
+        var eAmt by remember(et.id) { mutableStateOf(et.finance.amount.toLong().toString()) }
+        var eNote by remember(et.id) { mutableStateOf(et.finance.note) }
+        AlertDialog(
+            onDismissRequest = { editTarget = null },
+            containerColor = palette.panel,
+            title = { Text("Edit Entry", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = eWho, onValueChange = { eWho = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = eAmt, onValueChange = { eAmt = it }, label = { Text("Amount (${et.finance.currency})") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = eNote, onValueChange = { eNote = it }, label = { Text("Note") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val amt = eAmt.toDoubleOrNull() ?: 0.0
+                        if (eWho.isNotBlank() && amt > 0.0) {
+                            onUpdateItem(
+                                et.copy(
+                                    title = eWho.trim(),
+                                    notes = eNote.trim(),
+                                    updatedAt = Instant.now().toString(),
+                                    finance = et.finance.copy(
+                                        counterparty = eWho.trim(),
+                                        amount = amt,
+                                        note = eNote.trim(),
+                                        settled = if (et.finance.paidAmount >= amt) true else et.finance.settled
+                                    )
+                                )
+                            )
+                        }
+                        editTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = Color(0xFF04120A))
+                ) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTarget = null }) { Text("Cancel", color = palette.muted) }
+            }
         )
     }
 }

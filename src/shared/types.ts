@@ -135,6 +135,13 @@ export interface LinkPayload {
 
 export type FinanceEntryType = 'owed-to-me' | 'i-owe' | 'cash' | 'expense';
 
+export interface FinancePaymentEntry {
+  id: string;
+  amount: number;
+  at: string;
+  note?: string;
+}
+
 export interface FinancePayload {
   entryType: FinanceEntryType;
   counterparty: string;
@@ -144,6 +151,7 @@ export interface FinancePayload {
   settled: boolean;
   dueDate?: string;
   note?: string;
+  payments?: FinancePaymentEntry[];
 }
 
 export interface CustomRecordPayload {

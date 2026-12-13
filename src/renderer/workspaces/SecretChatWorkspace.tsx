@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bluetooth,
+  BluetoothOff,
   Check,
   Clock,
   Copy,
@@ -12,16 +14,14 @@ import {
   Paperclip,
   Plus,
   QrCode,
-  Radio,
+  RefreshCw,
   Search,
   Send,
-  Shield,
   ShieldCheck,
   Smartphone,
   Timer,
   UserPlus,
   Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
 import type { MvChatState } from '../../shared/ipc';
@@ -206,8 +206,8 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
   };
 
   const handleCopyAddress = async () => {
-    if (!state?.active || !state.port) return;
-    const addr = `${state.localIp}:${state.port}`;
+    if (!state?.active) return;
+    const addr = state.btMac || `${state.localIp}:${state.port}`;
     try {
       await navigator.clipboard.writeText(addr);
       retroSfx.click();
@@ -217,13 +217,41 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
     }
   };
 
-  const handleAllowFirewall = async () => {
-    setBusyAction('fw');
+  const handleScanBluetooth = async (deepInquiry: boolean) => {
+    setBusyAction('bt-scan');
     try {
-      const res = await window.mvApi.mvDropEnsureFirewall();
-      onToast(res.message);
+      const res = await window.mvApi.mvChatScanBluetooth(deepInquiry);
+      retroSfx.success();
+      if (res.foundPeers > 0) {
+        onToast(`Found ${res.foundPeers} MV Secret Chat peer(s) over Bluetooth`);
+      } else {
+        onToast(
+          `Scanned ${res.devices.length} Bluetooth device(s) — tap any phone/PC below to connect`
+        );
+      }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Firewall helper failed');
+      retroSfx.error();
+      onToast(err instanceof Error ? err.message : 'Bluetooth scan failed');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleProbeBtDevice = async (mac: string, name: string) => {
+    setBusyAction(`bt-${mac}`);
+    try {
+      const peer = await window.mvApi.mvChatProbeBluetoothMac(mac);
+      retroSfx.success();
+      onToast(`Connected to ${peer.displayName} over Bluetooth`);
+      const sess = await window.mvApi.mvChatStartWithPeer(peer.profileId);
+      setSelectedChatId(sess.chatId);
+    } catch (err) {
+      retroSfx.error();
+      onToast(
+        err instanceof Error
+          ? `${name}: ${err.message}`
+          : `Open Secret Chat on ${name} and try again`
+      );
     } finally {
       setBusyAction(null);
     }
@@ -421,9 +449,9 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                     : 'bg-white/5 border-white/10 text-[var(--mv-text-muted)] hover:text-white'
                 }`}
-                title={state?.active ? 'Go Offline & wipe chat keys' : 'Turn Local Radar ON'}
+                title={state?.active ? 'Go Offline & wipe chat keys' : 'Turn Bluetooth Radar ON'}
               >
-                {state?.active ? <Wifi size={14} /> : <WifiOff size={14} />}
+                {state?.active ? <Bluetooth size={14} /> : <BluetoothOff size={14} />}
               </button>
             </div>
           </div>
@@ -432,22 +460,53 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             <span className="flex items-center gap-1.5">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  state?.active ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
+                  state?.btActive
+                    ? 'bg-cyan-400 animate-pulse'
+                    : state?.active
+                      ? 'bg-emerald-400 animate-pulse'
+                      : 'bg-zinc-500'
                 }`}
               />
-              {state?.active ? 'Local Radar ON' : 'Offline'}
+              {state?.btActive
+                ? 'Bluetooth ON'
+                : state?.active
+                  ? 'Wi-Fi Fallback'
+                  : 'Offline'}
             </span>
             <button
               type="button"
               onClick={handleCopyAddress}
               disabled={!state?.active}
               className="tabular-nums text-white/85 hover:text-[var(--mv-primary)] inline-flex items-center gap-1 transition-colors"
-              title="Click to copy your local IP:Port"
+              title="Click to copy your Bluetooth MAC / local address"
             >
-              <span>{state?.active && state.port ? `${state.localIp}:${state.port}` : 'Paused'}</span>
+              <span>
+                {state?.btMac
+                  ? state.btMac
+                  : state?.active && state.port
+                    ? `${state.localIp}:${state.port}`
+                    : 'Paused'}
+              </span>
               {state?.active && <Copy size={11} />}
             </button>
           </div>
+
+          {state?.btError && (
+            <div className="text-[10.5px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5 leading-snug">
+              {state.btError}
+            </div>
+          )}
+
+          {/* Primary 1-Click Bluetooth Scan Button */}
+          <button
+            type="button"
+            disabled={!state?.active || state.btScanning || busyAction === 'bt-scan'}
+            onClick={() => handleScanBluetooth(true)}
+            className="w-full mv-btn mv-btn-primary py-1.5 text-xs justify-center"
+          >
+            <RefreshCw size={13} className={state?.btScanning ? 'animate-spin' : ''} />
+            {state?.btScanning ? 'Scanning Bluetooth Nearby...' : 'Search Nearby via Bluetooth'}
+          </button>
 
           {showQrBox && state?.active && state.qrDataUrl && (
             <div className="p-3 rounded-xl bg-black/50 border border-[var(--mv-primary)]/30 flex flex-col items-center gap-2 text-center">
@@ -613,17 +672,17 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Nearby People */}
+          {/* Nearby MV Secret Chat People */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--mv-text-muted)]">
-                Nearby People ({state?.nearbyPeers.length || 0})
+                Nearby MV People ({state?.nearbyPeers.length || 0})
               </span>
               <button
                 onClick={() => setShowManualIp((v) => !v)}
                 className="text-[11px] text-[var(--mv-primary)] hover:underline flex items-center gap-1"
               >
-                <Plus size={11} /> By IP
+                <Plus size={11} /> MAC / IP
               </button>
             </div>
 
@@ -632,7 +691,7 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                 <input
                   value={manualAddr}
                   onChange={(e) => setManualAddr(e.target.value)}
-                  placeholder="192.168.1.20:54321 or MVCHAT:..."
+                  placeholder="AA:BB:CC:DD:EE:FF or IP:port"
                   className="mv-input text-xs py-1.5 font-mono"
                 />
                 <button
@@ -646,20 +705,12 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
             )}
 
             {(!state?.nearbyPeers || state.nearbyPeers.length === 0) ? (
-              <div className="p-3.5 rounded-xl bg-black/25 border border-white/5 text-center space-y-2">
-                <Radio size={18} className="mx-auto text-[var(--mv-primary)]/75" />
-                <div className="text-xs font-medium text-white/85">Scanning same Wi-Fi / hotspot</div>
+              <div className="p-3 rounded-xl bg-black/25 border border-white/5 text-center space-y-1.5">
+                <Bluetooth size={18} className="mx-auto text-cyan-400/80" />
+                <div className="text-xs font-medium text-white/85">Bluetooth Ready (Zero Wi-Fi)</div>
                 <div className="text-[11px] text-[var(--mv-text-muted)] leading-relaxed">
-                  Open <span className="text-white/85">Secret Chat</span> on another MV PC or Android phone, or click the QR icon above to connect directly.
+                  Open <span className="text-white/85">Secret Chat</span> on a nearby phone or PC, then click <span className="text-white/85">Search Nearby via Bluetooth</span> or pick a device below.
                 </div>
-                <button
-                  type="button"
-                  disabled={busyAction === 'fw'}
-                  onClick={handleAllowFirewall}
-                  className="mv-btn mv-btn-ghost py-1 px-2.5 text-[11px] mx-auto"
-                >
-                  <Shield size={12} className="text-[var(--mv-primary)]" /> Allow Windows Firewall
-                </button>
               </div>
             ) : (
               state.nearbyPeers.map((peer) => (
@@ -682,8 +733,13 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                         <Laptop size={11} className="text-emerald-300 shrink-0" />
                       )}
                     </div>
-                    <div className="text-[11px] font-mono text-[var(--mv-text-muted)] truncate">
-                      {peer.handle}
+                    <div className="text-[10.5px] font-mono text-[var(--mv-text-muted)] truncate flex items-center gap-1">
+                      {peer.transport === 'bluetooth' ? (
+                        <Bluetooth size={10} className="text-cyan-400 shrink-0" />
+                      ) : (
+                        <Wifi size={10} className="text-emerald-400 shrink-0" />
+                      )}
+                      <span className="truncate">{peer.handle}</span>
                     </div>
                   </div>
                   <button
@@ -697,6 +753,36 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
               ))
             )}
           </div>
+
+          {/* Nearby Bluetooth Devices (1-Click Direct Bluetooth Probe) */}
+          {state?.btDevices && state.btDevices.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300/80 px-1 flex items-center gap-1">
+                <Bluetooth size={11} /> Bluetooth Devices ({state.btDevices.length})
+              </div>
+              {state.btDevices.map((dev) => (
+                <div
+                  key={dev.mac}
+                  className="p-2 rounded-xl bg-black/25 border border-white/5 hover:border-cyan-400/30 transition-colors flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-white truncate">{dev.name}</div>
+                    <div className="text-[10px] font-mono text-[var(--mv-text-muted)] truncate">
+                      {dev.mac} {dev.paired ? '· Paired' : '· Nearby'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction === `bt-${dev.mac}`}
+                    onClick={() => handleProbeBtDevice(dev.mac, dev.name)}
+                    className="mv-btn py-1 px-2 text-[10.5px] shrink-0 border-cyan-500/35 text-cyan-300 hover:bg-cyan-500/15"
+                  >
+                    {busyAction === `bt-${dev.mac}` ? '...' : 'Connect'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -749,9 +835,13 @@ export const SecretChatWorkspace: React.FC<SecretChatWorkspaceProps> = ({
                     </span>
                   </div>
                   <div className="text-[11px] text-emerald-300/90 flex items-center gap-1.5">
-                    <ShieldCheck size={12} />
+                    {selectedSession.peer.transport === 'bluetooth' ? (
+                      <Bluetooth size={12} className="text-cyan-400" />
+                    ) : (
+                      <ShieldCheck size={12} />
+                    )}
                     {selectedSession.status === 'active'
-                      ? 'ECDH P-256 · Forward-Secret AES-256-GCM · RAM-Only'
+                      ? `${selectedSession.peer.transport === 'bluetooth' ? 'Bluetooth RFCOMM' : 'Local Wi-Fi'} · ECDH P-256 Ratchet · RAM-Only`
                       : 'Waiting for peer to accept invite...'}
                   </div>
                 </div>
