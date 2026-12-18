@@ -429,27 +429,7 @@ export const PasswordsWorkspace: React.FC<PasswordsWorkspaceProps> = ({
               const isWeak = weakSet.has(it.id);
               const isReused = reusedSet.has(it.id);
 
-              const [loginAssistId, setLoginAssistId] = useState<string | null>(null);
-  const resolvedLoginUrl = activeItem && activePwd
-    ? resolveSafeLoginUrl(activePwd.service, activeItem.title, activePwd.url)
-    : null;
-
-  const handleLaunchLogin = () => {
-    if (!activeItem || !activePwd) return;
-    if (resolvedLoginUrl) {
-      window.mvApi.openExternalUrl(resolvedLoginUrl);
-    }
-    const userToCopy = activePwd.username || activePwd.email;
-    if (userToCopy) {
-      onCopySecret(userToCopy, 'Username');
-    } else {
-      onCopySecret(activePwd.password, 'Password');
-    }
-    setLoginAssistId(activeItem.id);
-    retroSfx.success();
-  };
-
-  return (
+              return (
                 <div
                   key={it.id}
                   onClick={() => {

@@ -1598,6 +1598,9 @@ export const App: React.FC = () => {
       return `${sign}${item.finance.amount} ${item.finance.currency}${item.finance.settled ? ' · Settled' : ''}`;
     }
     if (item.kind === 'link' && item.link) return item.link.url;
+    if (item.kind === 'wifi' && item.wifi) return `Wi-Fi · ${item.wifi.ssid || item.wifi.security}`;
+    if (item.kind === 'seed' && item.seed) return `Seed · ${item.seed.words.length} words`;
+    if (item.kind === 'custom' && item.custom) return 'Custom Card';
     if (item.kind === 'note') return 'Encrypted Note';
     return 'Record';
   };

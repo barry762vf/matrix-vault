@@ -9,11 +9,11 @@
   </p>
 
   <p>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-2.0.0.exe">
-      <img src="https://img.shields.io/badge/Download_Windows-v2.0.0_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-2.0.1.exe">
+      <img src="https://img.shields.io/badge/Download_Windows-v2.0.1_.exe_(64--bit)-10e87a?style=for-the-badge&logo=windows&logoColor=04120a&labelColor=0b110e" alt="Download Windows Installer" />
     </a>
-    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-2.0.0.apk">
-      <img src="https://img.shields.io/badge/Download_Android-v2.0.0_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
+    <a href="https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-2.0.1.apk">
+      <img src="https://img.shields.io/badge/Download_Android-v2.0.1_.apk_(Rust_Core)-2dd4bf?style=for-the-badge&logo=android&logoColor=04120a&labelColor=0b110e" alt="Download Android APK" />
     </a>
     <a href="https://github.com/barry762vf/matrix-vault/releases/latest">
       <img src="https://img.shields.io/github/v/release/barry762vf/matrix-vault?style=for-the-badge&color=38bdf8&labelColor=0b110e" alt="Latest Release" />
@@ -34,13 +34,13 @@
 
 ---
 
-## Direct Downloads (v2.0.0)
+## Direct Downloads (v2.0.1)
 
 | Platform | File | Direct Download | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (Installer)** | `MV-Setup-2.0.0.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-2.0.0.exe) | Persistent Rust Bluetooth Daemon + Secret Chat 2.0 (Voice Notes, View-Once Photos, Verified Contacts, Read Receipts) · Money 2.0 (IQD↔USD, 6M Cashflow, Receipts) · Emergency Recovery Key · PBKDF2 PINs · CSV Import, Wi-Fi QR & Seed Cards |
-| **Windows 10 / 11 (Portable)** | `MV-Portable-2.0.0-win-x64.zip` | [**Direct Download (.zip)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Portable-2.0.0-win-x64.zip) | No installer needed — unzip and run `MV.exe` directly |
-| **Android (8.0+)** | `MV-Mobile-2.0.0.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-2.0.0.apk) | BLE + RFCOMM Secret Chat 2.0 · Streaming MVB1 Storage + RAM Video/Audio Player + Pinch-Zoom PDF · Share-to-Vault + Private Camera + Quick Settings Tile · `.mvbackup` Export/Restore + Recovery Key · Money 2.0 + CSV Import |
+| **Windows 10 / 11 (Installer)** | `MV-Setup-2.0.1.exe` | [**Direct Download (.exe)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Setup-2.0.1.exe) | Hotfix: fixes Passwords workspace React Error #300 + Wi-Fi QR & Seed subtitles · Includes all v2.0.0 Secret Chat 2.0, Money 2.0 & Rust BT daemon features |
+| **Windows 10 / 11 (Portable)** | `MV-Portable-2.0.1-win-x64.zip` | [**Direct Download (.zip)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Portable-2.0.1-win-x64.zip) | No installer needed — unzip and run `MV.exe` directly |
+| **Android (8.0+)** | `MV-Mobile-2.0.1.apk` | [**Direct Download (.apk)**](https://github.com/barry762vf/matrix-vault/releases/latest/download/MV-Mobile-2.0.1.apk) | BLE + RFCOMM Secret Chat 2.0 · Streaming MVB1 Storage + RAM Video/Audio Player + Pinch-Zoom PDF · Share-to-Vault + Private Camera + Quick Settings Tile · `.mvbackup` Export/Restore + Recovery Key · Money 2.0 + CSV Import |
 | **Integrity Checksums** | `SHA256SUMS.txt` | [**Download Checksums**](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) | Verify downloads locally · See [CODE_SIGNING.md](./CODE_SIGNING.md) |
 
 <details>
@@ -48,8 +48,8 @@
 
 On **Windows (PowerShell)**:
 ```powershell
-Get-FileHash .\MV-Setup-2.0.0.exe -Algorithm SHA256
-Get-FileHash .\MV-Mobile-2.0.0.apk -Algorithm SHA256
+Get-FileHash .\MV-Setup-2.0.1.exe -Algorithm SHA256
+Get-FileHash .\MV-Mobile-2.0.1.apk -Algorithm SHA256
 ```
 Compare the output hash against [`SHA256SUMS.txt`](https://github.com/barry762vf/matrix-vault/releases/latest/download/SHA256SUMS.txt) in the release.
 </details>
